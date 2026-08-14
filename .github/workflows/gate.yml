@@ -1,0 +1,115 @@
+name: gate
+
+# Run the single local gate (tsc, every test/*.test.mts, smoke, pptx-parity,
+# pdf-parity) on every push and pull request, so the hard rules are enforced by
+# CI and not only when a human runs the gate in a session. Any non-zero step
+# fails the job.
+on:
+  push:
+  pull_request:
+
+# A newer run on the same ref cancels an older in-progress one, so a stuck run
+# never blocks a fresh push.
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    # Fail fast rather than hang: the whole gate (build + smoke + parity) finishes
+    # well within this on a healthy runner.
+    timeout-minutes: 30
+
+    # Ephemeral Postgres for the run. The gate's DB tests, the seed, and the
+    # standalone server all read DATABASE_URL pointing at this service.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: korrith
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/korrith
+      # AUTH_SECRET must be present at BUILD time (next-auth v5 bakes it into the
+      # edge middleware) and at runtime, or auth fails with MissingSecret.
+      AUTH_SECRET: ci-gate-secret-do-not-use-in-prod
+      NEXTAUTH_SECRET: ci-gate-secret-do-not-use-in-prod
+      AUTH_TRUST_HOST: "true"
+      # The seed sets the owner password to this, so the smoke and parity logins
+      # do not need a separate bcrypt reset.
+      SEED_OWNER_PASSWORD: smoke-pass-123
+      SMOKE_EMAIL: owner@korrith.com
+      SMOKE_PASSWORD: smoke-pass-123
+      SMOKE_BASE_URL: http://127.0.0.1:3000
+      # Playwright installs Chromium here; the smoke resolver reads this directory.
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/pw-browsers
+      # The gate node tests inject scanner output as fixtures (runTrivy / runSemgrep
+      # / runNpmAudit), so no scanner binaries are needed; nothing is skipped.
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      # npm ci runs the postinstall `prisma generate`.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply database migrations
+        run: npx prisma migrate deploy
+
+      # Seed the committed fixtures (operator org, owner, Northwind, demo scans).
+      # Capture the seeded Northwind client id the smoke and parity steps need.
+      - name: Seed database
+        run: |
+          npm run db:seed | tee seed.log
+          CID="$(grep -oE 'SMOKE_CLIENT_ID=[a-z0-9]+' seed.log | head -1 | cut -d= -f2)"
+          if [ -z "$CID" ]; then echo "could not read SMOKE_CLIENT_ID from the seed output"; exit 1; fi
+          echo "SMOKE_CLIENT_ID=$CID" >> "$GITHUB_ENV"
+
+      # Chromium for the browser smoke. The ubuntu-latest image already ships
+      # Google Chrome and its shared libraries, so we install the browser only and
+      # skip "--with-deps" (its apt step can stall on the runner's dpkg lock).
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium
+
+      - name: Build the app
+        run: npm run build
+
+      # Start the built standalone server against the ephemeral Postgres, wait for
+      # it to answer, then run the full gate. Starting the server and running the
+      # gate in one step keeps the background server alive for the gate's smoke and
+      # parity fetches. Any non-zero gate step fails the job.
+      - name: Start server and run gate
+        run: |
+          cp -r .next/static .next/standalone/.next/static
+          cp -r public .next/standalone/public 2>/dev/null || true
+          PORT=3000 HOSTNAME=127.0.0.1 node .next/standalone/server.js > server.log 2>&1 &
+          SERVER_PID=$!
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://127.0.0.1:3000/api/auth/csrf && break
+            sleep 1
+          done
+          if ! curl -sf -o /dev/null http://127.0.0.1:3000/api/auth/csrf; then
+            echo "server did not become ready"; tail -n 50 server.log; kill "$SERVER_PID" 2>/dev/null || true; exit 1
+          fi
+          set +e
+          npm run gate
+          STATUS=$?
+          set -e
+          kill "$SERVER_PID" 2>/dev/null || true
+          if [ "$STATUS" -ne 0 ]; then echo "==== server.log (tail) ===="; tail -n 80 server.log; fi
+          exit "$STATUS"

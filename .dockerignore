@@ -1,0 +1,23 @@
+node_modules
+.next
+.git
+.env
+.env*.local
+.env.production
+npm-debug.log*
+
+# Docs and design references, not needed in the image.
+*.md
+design
+KorrithArgusWeb.jsx
+
+# Dev-only verification script (uses a local module alias, never run in prod).
+scripts/verify-loop.mts
+
+# Build and infra files not needed inside the image.
+.dockerignore
+# Keep the Dockerfile IN the build context: config-posture (Trivy misconfiguration)
+# scans it as real infrastructure-as-code (the builder assembles it into
+# /app/.korrith-config). The explicit un-ignore guards against any broader pattern above
+# ever excluding it.
+!Dockerfile

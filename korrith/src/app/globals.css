@@ -1,0 +1,180 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Korrith design tokens. Single source of truth for color. Two token systems
+ * share one palette:
+ *
+ *   1. The Korrith instrument palette (--k-*), taken verbatim from
+ *      design/dashboard-reference.jsx, used by the console surfaces for a
+ *      pixel accurate match in both themes.
+ *   2. The shadcn/ui tokens, retuned onto the same palette so buttons, menus,
+ *      inputs and cards stay on brand.
+ *
+ * Blue is the only chromatic accent. Red, amber and green are status only.
+ * Never hardcode a hex value in a component. Add a token here instead.
+ */
+
+@layer base {
+  :root {
+    /* Korrith instrument palette, light. */
+    --k-ink: #eceff5;
+    --k-panel: #ffffff;
+    --k-panel-hi: #f6f8fc;
+    --k-line: rgba(30, 50, 90, 0.13);
+    --k-line-hi: rgba(30, 50, 90, 0.24);
+    --k-bracket: rgba(37, 99, 235, 0.5);
+    --k-grid: rgba(30, 50, 90, 0.05);
+    --k-text: #101826;
+    --k-sub: #56627a;
+    --k-faint: #9aa3b4;
+    --k-blue: #2563eb;
+    --k-amber: #b06f06;
+    --k-red: #cf3f56;
+    --k-green: #0c9568;
+    --k-on-blue: #ffffff;
+    /* Cyan is reserved for cognition (the Argus eye and energy) only. */
+    --k-cyan: #0e9bb5;
+    /* Edge vignette for the watchfloor scope. */
+    --k-vignette: rgba(30, 50, 90, 0.06);
+    /* Argus eye gradient stops (cognition). */
+    --k-iris-outer: #1e3a6b;
+    --k-pupil-from: #1a2740;
+    --k-pupil-to: #0a1020;
+    --k-eye-highlight: #ffffff;
+
+    /* shadcn tokens, retuned onto the same palette. */
+    --background: 222 28% 94%;
+    --foreground: 221 41% 11%;
+    --card: 0 0% 100%;
+    --card-foreground: 221 41% 11%;
+    --popover: 220 43% 98%;
+    --popover-foreground: 221 41% 11%;
+    --primary: 221 83% 53%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 220 43% 98%;
+    --secondary-foreground: 221 41% 11%;
+    --muted: 222 30% 95%;
+    --muted-foreground: 222 18% 41%;
+    --accent: 220 30% 92%;
+    --accent-foreground: 221 41% 11%;
+    --destructive: 348 60% 53%;
+    --destructive-foreground: 0 0% 100%;
+    --success: 162 88% 32%;
+    --success-foreground: 0 0% 100%;
+    --warning: 33 92% 36%;
+    --warning-foreground: 0 0% 100%;
+    --border: 220 30% 88%;
+    --input: 220 30% 88%;
+    --ring: 221 83% 53%;
+
+    --sidebar: 0 0% 100%;
+    --sidebar-foreground: 221 41% 11%;
+    --sidebar-border: 220 30% 88%;
+    --sidebar-accent: 220 43% 96%;
+    --sidebar-accent-foreground: 221 83% 53%;
+
+    --chart-1: 221 83% 53%;
+    --chart-2: 199 89% 45%;
+    --chart-3: 162 88% 32%;
+    --chart-4: 33 92% 40%;
+    --chart-5: 280 60% 55%;
+
+    /* Sharp corners, instrument aesthetic. */
+    --radius: 0rem;
+
+    /* App-wide ambient glow, light. Blue radial blooms in opposite corners over
+       the base ink, with a very subtle cyan accent (atmospheric only; cyan stays
+       reserved for cognition elsewhere). Locked as the brand default. */
+    --k-app-bg: radial-gradient(42% 52% at 6% 8%, rgba(37, 99, 235, 0.11), transparent 60%),
+      radial-gradient(46% 56% at 94% 94%, rgba(14, 155, 181, 0.07), transparent 62%), #eceff5;
+  }
+
+  .dark {
+    /* Korrith instrument palette, dark. */
+    --k-ink: #080b12;
+    --k-panel: #0b0f18;
+    --k-panel-hi: #0f1420;
+    --k-line: rgba(110, 130, 170, 0.14);
+    --k-line-hi: rgba(110, 130, 170, 0.26);
+    --k-bracket: rgba(77, 139, 255, 0.45);
+    --k-grid: rgba(110, 130, 170, 0.1);
+    --k-text: #dde4f1;
+    --k-sub: #8a96ad;
+    --k-faint: #586074;
+    --k-blue: #4d8bff;
+    --k-amber: #f4b740;
+    --k-red: #f06a72;
+    --k-green: #3ad29f;
+    --k-on-blue: #06121f;
+    /* Cyan is reserved for cognition (the Argus eye and energy) only. */
+    --k-cyan: #5fe3e0;
+    /* Edge vignette for the watchfloor scope. */
+    --k-vignette: rgba(0, 0, 0, 0.38);
+    /* Argus eye gradient stops (cognition). */
+    --k-iris-outer: #091628;
+    --k-pupil-from: #0e1626;
+    --k-pupil-to: #02040a;
+    --k-eye-highlight: #ffffff;
+
+    /* shadcn tokens, retuned onto the same palette. */
+    --background: 222 41% 5%;
+    --foreground: 222 38% 91%;
+    --card: 222 33% 7%;
+    --card-foreground: 222 38% 91%;
+    --popover: 222 35% 9%;
+    --popover-foreground: 222 38% 91%;
+    --primary: 219 100% 65%;
+    --primary-foreground: 210 70% 7%;
+    --secondary: 222 35% 9%;
+    --secondary-foreground: 222 38% 91%;
+    --muted: 222 35% 9%;
+    --muted-foreground: 221 18% 61%;
+    --accent: 222 33% 12%;
+    --accent-foreground: 222 38% 91%;
+    --destructive: 356 83% 68%;
+    --destructive-foreground: 0 0% 100%;
+    --success: 158 64% 53%;
+    --success-foreground: 210 70% 7%;
+    --warning: 42 89% 61%;
+    --warning-foreground: 210 70% 7%;
+    --border: 218 28% 16%;
+    --input: 218 28% 16%;
+    --ring: 219 100% 65%;
+
+    --sidebar: 222 33% 7%;
+    --sidebar-foreground: 222 38% 91%;
+    --sidebar-border: 218 28% 16%;
+    --sidebar-accent: 222 35% 11%;
+    --sidebar-accent-foreground: 219 100% 65%;
+
+    --chart-1: 219 100% 65%;
+    --chart-2: 199 89% 55%;
+    --chart-3: 158 64% 53%;
+    --chart-4: 42 89% 61%;
+    --chart-5: 280 65% 66%;
+
+    /* App-wide ambient glow, dark. */
+    --k-app-bg: radial-gradient(42% 52% at 6% 8%, rgba(77, 139, 255, 0.2), transparent 60%),
+      radial-gradient(46% 56% at 94% 94%, rgba(95, 227, 224, 0.13), transparent 62%), #06080f;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply text-foreground;
+    /* Inter as the default sans, wired through next/font. */
+    font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+    /* The brand default behind every page: the ambient glow, fixed so the
+       corner blooms stay put as content scrolls. Argus keeps its neural web on
+       top; the glow sits behind everything else. */
+    background: var(--k-app-bg);
+    background-attachment: fixed;
+    font-feature-settings: "rlig" 1, "calt" 1;
+  }
+}

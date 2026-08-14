@@ -1,0 +1,33 @@
+[Unit]
+# Korrith host metrics agent. Read-only cpu, memory and disk for the dashboard,
+# served only on the Tailscale interface. See scripts/install-metrics-agent.sh.
+Description=Korrith host metrics agent (read-only, Tailscale only)
+Documentation=https://app.korrith.com
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Dedicated unprivileged user. The agent only reads /proc and statfs; it needs
+# no special privileges and changes nothing on the host.
+User=korrith-metrics
+Group=korrith-metrics
+# Bearer token and bind address come from the env file written by the installer.
+EnvironmentFile=/etc/korrith/metrics-agent.env
+ExecStart=/usr/bin/env node /opt/korrith/metrics-agent.mjs
+Restart=on-failure
+RestartSec=3
+# Harden: the service cannot write to the system, escalate, or see other homes.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

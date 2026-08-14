@@ -1,0 +1,565 @@
+// Korrith data model. Multi-tenant from day one: every record that belongs to a
+// tenant carries an orgId and every query in the app filters on it.
+//
+// Phase 1 adds the spine: the system of record (Client, Site, Asset, Domain,
+// Contact), the unified Event layer, the Insight lifecycle, Initiatives
+// (approvals), and an immutable AuditEvent log.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrgType {
+  operator
+  client
+}
+
+enum UserRole {
+  owner
+  admin
+  member
+}
+
+enum ClientStatus {
+  active
+  prospect
+  paused
+  archived
+}
+
+enum SiteStatus {
+  active
+  staging
+  offline
+  archived
+}
+
+enum AssetKind {
+  server
+  host
+}
+
+enum AuthorType {
+  user
+  argus
+  automation
+}
+
+enum ActorType {
+  user
+  argus
+  automation
+  system
+}
+
+enum LogScope {
+  platform
+  module
+  client
+  website
+}
+
+enum TargetType {
+  platform
+  module
+  client
+  website
+}
+
+enum ChangeType {
+  major
+  minor
+  patch
+}
+
+enum Severity {
+  info
+  low
+  medium
+  high
+  critical
+}
+
+enum InsightState {
+  open
+  acknowledged
+  resolved
+  accepted
+}
+
+enum InitiativeStatus {
+  pending
+  approved
+  executing
+  done
+  dismissed
+}
+
+enum RunStatus {
+  queued
+  running
+  success
+  failed
+}
+
+enum BackupKind {
+  backup
+  restore_test
+}
+
+enum BackupStatus {
+  success
+  failed
+}
+
+enum AgentKind {
+  builtin
+  custom
+}
+
+model Org {
+  id        String   @id @default(cuid())
+  name      String
+  type      OrgType  @default(operator)
+  createdAt DateTime @default(now())
+
+  users        User[]
+  clients      Client[]
+  sites        Site[]
+  assets       Asset[]
+  domains      Domain[]
+  contacts     Contact[]
+  moduleStates ModuleState[]
+  versionLog     VersionLogEntry[]
+  events         Event[]
+  eventSummaries EventSummary[]
+  insights       Insight[]
+  initiatives  Initiative[]
+  auditEvents  AuditEvent[]
+  runs         AutomationRun[]
+  agentDefs    AgentDefinition[]
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String?
+  passwordHash String?
+  role         UserRole @default(member)
+  orgId        String
+  org          Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+
+  @@index([orgId])
+}
+
+// ---- System of record -------------------------------------------------------
+
+model Client {
+  id           String       @id @default(cuid())
+  name         String
+  status       ClientStatus @default(active)
+  notes        String?
+  // Optional brand logo for white-label: a data url stored by the owner-facing
+  // upload. When set, the shell shows it as the brand mark on this client's
+  // profile; when null, the mark falls back to the Korrith icon.
+  logo         String?
+  orgId        String
+  org          Org          @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  sites    Site[]
+  contacts Contact[]
+
+  @@index([orgId])
+}
+
+model Contact {
+  id        String   @id @default(cuid())
+  name      String
+  email     String?
+  phone     String?
+  role      String?
+  orgId     String
+  org       Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clientId  String
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orgId])
+  @@index([clientId])
+}
+
+// A server or host a site lives on.
+model Asset {
+  id        String    @id @default(cuid())
+  name      String
+  kind      AssetKind @default(server)
+  provider  String?
+  hostname  String?
+  ipv4      String?
+  status    String?
+  orgId     String
+  org       Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  sites Site[]
+
+  @@index([orgId])
+}
+
+model Site {
+  id        String     @id @default(cuid())
+  name      String
+  label     String?
+  url       String?
+  status    SiteStatus @default(active)
+  orgId     String
+  org       Org        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clientId  String
+  client    Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  assetId   String?
+  asset     Asset?     @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  domain    Domain?
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  @@index([orgId])
+  @@index([clientId])
+  @@index([assetId])
+}
+
+model Domain {
+  id            String    @id @default(cuid())
+  // A domain is unique across the whole system and binds to exactly one client
+  // (through its site). The name is the authorization boundary, so it is globally
+  // unique: the same domain cannot be claimed by two clients.
+  name          String    @unique
+  registrar     String?
+  tlsExpiresAt  DateTime?
+  lastCheckedAt DateTime?
+  orgId         String
+  org           Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  siteId        String    @unique
+  site          Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  // ---- Authorization gate ----------------------------------------------------
+  // A domain must prove ownership before Korrith will scan it. The status is the
+  // single gate on scanning: only "verified" is scannable. Only the live backend
+  // check (a confirmed token match) may set "verified"; no other code path does.
+  // pending | verified | verification_failed | recheck_failed
+  verificationStatus   String    @default("pending")
+  // A unique random challenge token for this (client, domain). The owner publishes
+  // it as a DNS TXT record or a well-known file; the backend confirms it.
+  verificationToken    String?
+  // dns-txt | file (which method last confirmed the token), null until verified.
+  verificationMethod   String?
+  verifiedAt           DateTime?
+  // The captured proof behind a "verified" state: the resolver/endpoint queried,
+  // the raw TXT values or fetched body returned, and the timestamp. "verified" is
+  // backed by this record, never a bare boolean.
+  verificationEvidence Json?
+  // Whether this is a registrable root (binds approval) or a subdomain (covered by
+  // a verified root via Layer 1 enumeration).
+  isRoot               Boolean   @default(true)
+  // root-self-serve | subdomain-auto | additional-root
+  verificationKind     String    @default("root-self-serve")
+  // For additional roots beyond a client's first self-serve root: null for the
+  // self-serve root and subdomains; pending-approval | approved otherwise. An
+  // additional root cannot be verified or scanned until an operator approves it.
+  rootApproval         String?
+  // Reserved for a later signed-scope legal artifact (the section 7 authorization
+  // reference). Left here intentionally; not populated or enforced in this build.
+  signedScopeRef       String?
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([orgId])
+  @@index([orgId, verificationStatus])
+}
+
+// ---- Unified event layer ----------------------------------------------------
+
+model Event {
+  id         String   @id @default(cuid())
+  orgId      String
+  org        Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  source     String
+  type       String
+  severity   Severity @default(info)
+  entityType String
+  entityId   String
+  payload    Json     @default("{}")
+  createdAt  DateTime @default(now())
+
+  insights Insight[]
+
+  @@index([orgId, entityType, entityId])
+  @@index([orgId, createdAt])
+}
+
+// Daily rollup of raw events older than the retention window. The retention job
+// aggregates raw events into these summary rows and prunes the originals, so the
+// table stays small while the long-term counts are preserved.
+model EventSummary {
+  id       String   @id @default(cuid())
+  orgId    String
+  org      Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  day      DateTime
+  source   String
+  type     String
+  severity Severity @default(info)
+  count    Int      @default(0)
+
+  @@unique([orgId, day, source, type, severity])
+  @@index([orgId, day])
+}
+
+// ---- Insight lifecycle ------------------------------------------------------
+
+model Insight {
+  id             String        @id @default(cuid())
+  orgId          String
+  org            Org           @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  title          String
+  severity       Severity      @default(medium)
+  status         InsightState  @default(open)
+  sourceAgent    String
+  entityType     String
+  entityId       String
+  recommendation String?
+  eventId        String?
+  event          Event?        @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  createdAt      DateTime      @default(now())
+  resolvedAt     DateTime?
+  // The proof a finding was auto-resolved by a real passing re-scan: the verifying
+  // scan date, the sweep that ran it, and the passing evidence. Null until a
+  // re-scan closes it; cleared again if the check regresses and the finding reopens.
+  resolutionEvidence Json?
+
+  // Risk acceptance: a documented, auditable acceptance distinct from open and
+  // resolved. An operator accepts a finding WITH a written rationale; actor and
+  // timestamp are recorded. acceptSignature is the finding's material signature at
+  // acceptance, so a later sweep can re-open it if that signature materially changes.
+  // Cleared when the finding re-opens. Accepted is never silent suppression.
+  acceptedAt          DateTime?
+  acceptedBy          String?
+  acceptanceRationale String?
+  acceptSignature     String?
+
+  initiatives Initiative[]
+
+  @@index([orgId, status])
+  @@index([orgId, entityType, entityId])
+  @@index([orgId, createdAt])
+  @@index([eventId])
+}
+
+// ---- Approvals --------------------------------------------------------------
+
+model Initiative {
+  id             String           @id @default(cuid())
+  orgId          String
+  org            Org              @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  title          String
+  rationale      String?
+  proposedAction String
+  severity       Severity         @default(medium)
+  sourceAgent    String?
+  insightId      String?
+  insight        Insight?         @relation(fields: [insightId], references: [id], onDelete: SetNull)
+  status         InitiativeStatus @default(pending)
+  playbookRef    String?
+  decidedBy      String?
+  decidedAt      DateTime?
+  createdAt      DateTime         @default(now())
+
+  @@index([orgId, status])
+  @@index([insightId])
+}
+
+// ---- Audit log (immutable) --------------------------------------------------
+
+model AuditEvent {
+  id         String    @id @default(cuid())
+  orgId      String
+  org        Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  actorType  ActorType @default(user)
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String
+  before     Json?
+  after      Json?
+  createdAt  DateTime  @default(now())
+
+  @@index([orgId, entityType, entityId])
+  @@index([orgId, createdAt])
+}
+
+// ---- Existing platform models ----------------------------------------------
+
+model ModuleState {
+  id        String   @id @default(cuid())
+  moduleId  String
+  orgId     String
+  org       Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  settings  Json     @default("{}")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([orgId, moduleId])
+  @@index([orgId])
+}
+
+model VersionLogEntry {
+  id          String     @id @default(cuid())
+  orgId       String
+  org         Org        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  authorType  AuthorType @default(user)
+  authorId    String?
+  authorName  String?
+  scope       LogScope
+  targetType  TargetType
+  targetId    String?
+  targetLabel String?
+  changeType  ChangeType @default(minor)
+  title       String
+  description String?
+  links       Json       @default("[]")
+  createdAt   DateTime   @default(now())
+
+  @@index([orgId])
+  @@index([orgId, scope])
+  @@index([orgId, targetType, targetId])
+  @@index([orgId, changeType])
+}
+
+model AutomationRun {
+  id         String    @id @default(cuid())
+  orgId      String
+  org        Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  workflow   String
+  status     RunStatus @default(queued)
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  summary    String?
+
+  @@index([orgId])
+}
+
+// An agent definition on the spine. Built-in agents (cert-watch, argus-core)
+// live in code; a row here records per-org overrides such as the enabled state.
+// Custom agents built from the UI live entirely as rows here and run a harmless
+// heartbeat executor on their schedule until real logic is implemented. Org
+// scoped. The (orgId, agentId) pair is unique so toggles and edits upsert.
+model AgentDefinition {
+  id             String    @id @default(cuid())
+  orgId          String
+  org            Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  agentId        String
+  kind           AgentKind @default(custom)
+  name           String
+  description    String?
+  target         String?
+  cadenceMinutes Int       @default(1440)
+  enabled        Boolean   @default(true)
+  createdBy      String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([orgId, agentId])
+  @@index([orgId])
+}
+
+// A persisted record of every cybersecurity sweep. Written when a sweep
+// completes, this is the audit trail behind the history pages: who triggered it
+// (an acting user, or the system when the run came in over service auth), the
+// timestamp, the client and domains in scope, the report that resulted, and a
+// result summary (score, grade, open-findings count). Org scoped; clientId is a
+// scalar (no relation) so a deleted client still leaves the history intact and
+// the estate audit stays complete. An estate-wide sweep has scope "estate" and
+// a null clientId.
+model SweepRun {
+  id                String   @id @default(cuid())
+  orgId             String
+  scope             String   @default("client")
+  clientId          String?
+  clientName        String?
+  domains           String[]
+  triggeredByType   String   @default("user")
+  triggeredByUserId String?
+  triggeredByLabel  String
+  reportId          String?
+  score             Int?
+  grade             String?
+  openFindings      Int      @default(0)
+  // Posture snapshot at sweep time, per scope: the severity breakdown of the open
+  // findings (so the trend can plot counts by severity), and the minimum days to
+  // certificate expiry across the in-scope domains (null when no cert was read).
+  // These make each SweepRun a real posture snapshot for trends and alert deltas.
+  sevCritical       Int      @default(0)
+  sevHigh           Int      @default(0)
+  sevMedium         Int      @default(0)
+  sevLow            Int      @default(0)
+  sevInfo           Int      @default(0)
+  minCertDays       Int?
+  createdAt         DateTime @default(now())
+
+  @@index([orgId, createdAt])
+  @@index([orgId, clientId, createdAt])
+  @@index([orgId, scope, clientId, createdAt])
+}
+
+// In-app alerts log. After a scheduled sweep, real threshold breaches (a cert
+// near expiry, a new finding since the last sweep, a posture-score drop beyond a
+// threshold) are recorded here and dispatched through the configured channel
+// (webhook and/or email). Recording happens even when no channel is configured,
+// so an alert is never lost; dispatchedVia is then "none" honestly. De-dupe is by
+// dedupeKey: a condition fires once and stays "active" until it clears, then it
+// may fire again. Org scoped by scalar (no relation), like SweepRun, so the log
+// survives a client or org deletion as an audit trail.
+model Alert {
+  id            String    @id @default(cuid())
+  orgId         String
+  scope         String    @default("client")
+  clientId      String?
+  clientName    String?
+  type          String
+  severity      Severity  @default(medium)
+  title         String
+  detail        String?
+  dedupeKey     String
+  status        String    @default("active")
+  dispatchedVia String    @default("none")
+  payload       Json      @default("{}")
+  createdAt     DateTime  @default(now())
+  clearedAt     DateTime?
+
+  @@index([orgId, status, createdAt])
+  @@index([orgId, clientId, createdAt])
+  @@index([orgId, dedupeKey, status])
+}
+
+// Platform level backup and restore-test history. Not tenant scoped.
+model BackupRun {
+  id         String       @id @default(cuid())
+  kind       BackupKind   @default(backup)
+  status     BackupStatus @default(success)
+  location   String?
+  sizeBytes  BigInt?
+  durationMs Int?
+  detail     String?
+  createdAt  DateTime     @default(now())
+
+  @@index([kind, status, createdAt])
+}

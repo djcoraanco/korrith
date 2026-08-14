@@ -1,0 +1,20 @@
+{
+  "note": "Cross-language signing contract. Generated with Node (the same crypto the server uses) over the server's stableStringify. Ed25519 is deterministic (RFC 8032), so a correct Go signer that reproduces the key from seedHex and signs `canonical` MUST produce `signature` byte-for-byte. The Go test (internal/canonical/canonical_test.go) locks the agent to this; the server-side gate test (test/host-agent-go-contract.test.mts) locks the real server verifier to this. If either drifts, that side goes red.",
+  "seedHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=\n-----END PUBLIC KEY-----",
+  "core": {
+    "capability": "os-patch",
+    "clientId": "client_demo",
+    "host": "web-01",
+    "nonce": "nonce-abc123",
+    "issuedAt": "2026-07-23T12:00:00.000Z",
+    "payload": {
+      "status": "found",
+      "updates": ["openssl", "libc6", "curl"],
+      "updateCount": 3,
+      "totalOsPackages": 412
+    }
+  },
+  "canonical": "{\"capability\":\"os-patch\",\"clientId\":\"client_demo\",\"host\":\"web-01\",\"issuedAt\":\"2026-07-23T12:00:00.000Z\",\"nonce\":\"nonce-abc123\",\"payload\":{\"status\":\"found\",\"totalOsPackages\":412,\"updateCount\":3,\"updates\":[\"openssl\",\"libc6\",\"curl\"]}}",
+  "signature": "HNNUmyOr+GcOfrq2s8vvHCtD3eyT9eJsbKBEWR9ns3ZGRWNfkZ8b7wYDYDaznPsCvSXUnhJyWPILh520xvTQBQ=="
+}

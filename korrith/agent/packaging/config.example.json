@@ -1,0 +1,5 @@
+{
+  "baseUrl": "https://app.korrith.com",
+  "stateDir": "/var/lib/korrith-agent",
+  "heartbeatSeconds": 300
+}

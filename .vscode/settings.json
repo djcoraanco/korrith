@@ -1,0 +1,6 @@
+{
+    "chat.tools.terminal.autoApprove": {
+        "composer": true,
+        ".\\merge-php-skeleton.ps1": true
+    }
+}

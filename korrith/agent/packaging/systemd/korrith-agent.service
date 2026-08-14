@@ -1,0 +1,61 @@
+# Korrith host agent -- systemd unit (Stage 1).
+#
+# Runs as a DEDICATED non-root user with least privilege. The agent is read-only and
+# outbound-only: it reads host posture and POSTs signed, PII-minimized evidence to Korrith.
+# It needs NO elevated privilege for the Stage 1 os-patch reader (package metadata -- the
+# dpkg/rpm/apk databases -- is world-readable). If a future capability genuinely needs more
+# (documented per capability, not blanket), grant the MINIMUM extra right and note it here:
+#   - host-malware (ClamAV): read access to scan paths; typically none beyond the DynamicUser.
+#   - file-integrity: CAP_DAC_READ_SEARCH only if baselining root-owned trees; prefer a
+#     read-only bind mount instead of the capability.
+# Nothing in Stage 1 requires any of the above.
+#
+# Create the user/state dir before first start (or let DynamicUser+StateDirectory manage it):
+#   sudo useradd --system --home /var/lib/korrith-agent --shell /usr/sbin/nologin korrith-agent
+#
+# First enrollment (one-time token from the Korrith console), then remove the token:
+#   sudo /usr/local/bin/korrith-agent --base-url https://app.korrith.com --token <ONE_TIME_TOKEN> --once
+# Thereafter the persisted scoped credential is used; the token is never needed again.
+
+[Unit]
+Description=Korrith host agent (read-only, outbound-only, signed evidence)
+Documentation=https://korrith.com
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/korrith-agent --config /etc/korrith-agent/config.json
+Restart=on-failure
+RestartSec=30s
+
+# Dedicated, unprivileged identity. DynamicUser gives an ephemeral system user; StateDirectory
+# provisions /var/lib/korrith-agent owned by it (mode 0700) for the key + enrollment (0600).
+DynamicUser=yes
+StateDirectory=korrith-agent
+StateDirectoryMode=0700
+ConfigurationDirectory=korrith-agent
+
+# Hardening: read-only system, no new privileges, no device/kernel access, private tmp.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# Outbound-only network; no listening sockets.
+IPAddressAllow=any
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+{
+  "name": "korrith/phpsin",
+  "description": "Korrith minimal pure-PHP scaffold (no framework)",
+  "type": "project",
+  "autoload": {
+    "psr-4": {"App\\": "app/", "Src\\": "src/"}
+  }
+}

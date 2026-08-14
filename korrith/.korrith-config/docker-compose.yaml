@@ -1,0 +1,59 @@
+services:
+    cyjsw9cr997b6om6lhhp7tnm-090711157099:
+        image: 'cyjsw9cr997b6om6lhhp7tnm:2d7b3c066c3d8245c673b6c4983607520113b1b8'
+        container_name: cyjsw9cr997b6om6lhhp7tnm-090711157099
+        restart: unless-stopped
+        expose:
+            - '3000'
+        networks:
+            coolify:
+                aliases:
+                    - cyjsw9cr997b6om6lhhp7tnm-090711157099
+        mem_limit: '0'
+        memswap_limit: '0'
+        mem_swappiness: 60
+        mem_reservation: '0'
+        cpus: 0.0
+        cpu_shares: 1024
+        env_file:
+            - .env
+        labels:
+            - traefik.enable=true
+            - traefik.http.middlewares.gzip.compress=true
+            - traefik.http.middlewares.redirect-to-https.redirectscheme.scheme=https
+            - traefik.http.routers.http-0-cyjsw9cr997b6om6lhhp7tnm.entryPoints=http
+            - traefik.http.routers.http-0-cyjsw9cr997b6om6lhhp7tnm.middlewares=redirect-to-https
+            - 'traefik.http.routers.http-0-cyjsw9cr997b6om6lhhp7tnm.rule=Host(`app.korrith.com`) && PathPrefix(`/`)'
+            - traefik.http.routers.http-0-cyjsw9cr997b6om6lhhp7tnm.service=http-0-cyjsw9cr997b6om6lhhp7tnm
+            - traefik.http.routers.https-0-cyjsw9cr997b6om6lhhp7tnm.entryPoints=https
+            - traefik.http.routers.https-0-cyjsw9cr997b6om6lhhp7tnm.middlewares=gzip
+            - 'traefik.http.routers.https-0-cyjsw9cr997b6om6lhhp7tnm.rule=Host(`app.korrith.com`) && PathPrefix(`/`)'
+            - traefik.http.routers.https-0-cyjsw9cr997b6om6lhhp7tnm.service=https-0-cyjsw9cr997b6om6lhhp7tnm
+            - traefik.http.routers.https-0-cyjsw9cr997b6om6lhhp7tnm.tls.certresolver=letsencrypt
+            - traefik.http.routers.https-0-cyjsw9cr997b6om6lhhp7tnm.tls=true
+            - traefik.http.services.http-0-cyjsw9cr997b6om6lhhp7tnm.loadbalancer.server.port=3000
+            - traefik.http.services.https-0-cyjsw9cr997b6om6lhhp7tnm.loadbalancer.server.port=3000
+            - 'caddy_0.encode=zstd gzip'
+            - 'caddy_0.handle_path.0_reverse_proxy={{upstreams 3000}}'
+            - 'caddy_0.handle_path=/*'
+            - caddy_0.header=-Server
+            - 'caddy_0.try_files={path} /index.html /index.php'
+            - 'caddy_0=https://app.korrith.com'
+            - caddy_ingress_network=coolify
+            - coolify.managed=true
+            - coolify.version=4.1.2
+            - coolify.applicationId=1
+            - coolify.type=application
+            - coolify.name=cyjsw9cr997b6om6lhhp7tnm
+            - coolify.resourceName=thoughtless-tarsier-cyjsw9cr997b6om6lhhp7tnm
+            - coolify.projectName=korrith
+            - coolify.serviceName=thoughtless-tarsier-cyjsw9cr997b6om6lhhp7tnm
+            - coolify.environmentName=production
+            - coolify.pullRequestId=0
+        volumes:
+            - '/var/lib/korrith/scans:/host-scans'
+networks:
+    coolify:
+        external: true
+        name: coolify
+        attachable: true

@@ -1,0 +1,240 @@
+<!--
+  mejoras.html — Propuestas de mejora, alternativas y optimizaciones para Korrith
+  - Estructura tipo Wiki: índice lateral, secciones semánticas.
+  - Comentarios en HTML explican por qué estructuré la documentación así.
+  - Guardar en la raíz del repo junto a index.html.
+-->
+
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Korrith — Propuestas de Mejora y Alternativas</title>
+    <style>
+      :root{--bg:#fff;--muted:#555;--accent:#0b3b66;--border:#e3e7eb;--code:#f6f8fa}
+      body{font-family:Inter,system-ui,Segoe UI,Roboto,Arial;background:var(--bg);color:#111;margin:0}
+      header{padding:16px;border-bottom:1px solid var(--border);background:#fbfcfe}
+      header h1{margin:0;color:var(--accent);font-size:1.05rem}
+      .wrap{display:flex;gap:18px;padding:20px}
+      nav{width:300px;padding:12px;border-right:1px solid var(--border)}
+      nav ul{list-style:none;padding:0;margin:0;font-size:0.95rem}
+      nav li{margin:8px 0}
+      main{flex:1;max-width:1100px}
+      section{background:#fff;border:1px solid var(--border);padding:16px;margin-bottom:14px;border-radius:6px}
+      h2{color:var(--accent);margin:0 0 8px 0}
+      table{width:100%;border-collapse:collapse;margin-top:8px}
+      th,td{border:1px solid var(--border);padding:8px;text-align:left}
+      th{background:#f4f7fb}
+      pre{background:var(--code);padding:12px;overflow:auto;border-radius:4px}
+      .muted{color:var(--muted);font-size:0.95rem}
+    </style>
+  </head>
+  <body>
+    <!-- Comentario: Header breve, título del documento -->
+    <header>
+      <h1>Propuestas de Mejora y Alternativas — Korrith</h1>
+    </header>
+
+    <div class="wrap">
+      <!-- Índice lateral para navegación rápida (estilo Wiki) -->
+      <nav aria-label="Índice de mejoras">
+        <ul>
+          <li><a href="#summary">Resumen ejecutivo</a></li>
+          <li><a href="#alt-arch">Alternativas de arquitectura</a></li>
+          <li><a href="#improvements">Mejoras y optimizaciones</a></li>
+          <li><a href="#wp-approach">Opción WordPress / menos invasiva</a></li>
+          <li><a href="#header-snippet">Snippet en &lt;head&gt; (evento pasivo)</a></li>
+          <li><a href="#model-cost">Optimización de uso de modelo (Argus)</a></li>
+          <li><a href="#security">Seguridad y privacidad</a></li>
+          <li><a href="#roadmap">Plan de implementación sugerido</a></li>
+        </ul>
+      </nav>
+
+      <main>
+        <section id="summary">
+          <h2>Resumen ejecutivo</h2>
+          <p class="muted">Este documento propone mejoras para la arquitectura actual de Korrith, opciones de despliegue alternativas (microservicios, serverless), optimizaciones de rendimiento y coste, y métodos menos invasivos de integrar sitios web clientes mediante un plugin de WordPress o un script en el <code>&lt;head&gt;</code>. Incluye ejemplos de código y consideraciones de seguridad y operacionales.</p>
+        </section>
+
+        <section id="alt-arch">
+          <h2>Alternativas de arquitectura</h2>
+
+          <table>
+            <thead><tr><th>Patrón</th><th>Descripción</th><th>Pros</th><th>Contras</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>Monolito (actual)</td>
+                <td>App Next.js + lib + scripts corriendo en una única imagen (Coolify).</td>
+                <td>Simple, despliegue directo, consistencia del runtime.</td>
+                <td>Menos escalable por componente; despliegues acoplados.</td>
+              </tr>
+
+              <tr>
+                <td>Microservicios</td>
+                <td>Separar agentes, API y worker en servicios independientes (p. ej. Node/Go) con colas (Redis/SQS).</td>
+                <td>Escalado independiente, menores blast radii, mejor SLO por servicio.</td>
+                <td>Mayor complejidad operativa (orquestación, CI/CD, observabilidad).</td>
+              </tr>
+
+              <tr>
+                <td>Serverless (Funciones)</td>
+                <td>Endpoints y trabajos puntuales (sweeps ligeros) ejecutados en Vercel/Lambda/Cloudflare Workers.</td>
+                <td>Escala automática, coste variable, menos infra a gestionar.</td>
+                <td>Cold starts, límites de ejecución, más complejo para procesos largos (Argus con modelo pesado).</td>
+              </tr>
+
+              <tr>
+                <td>Hybrid (Workers + Serverless)</td>
+                <td>Agentes y scans largos en contenedores; endpoints de orquestación y webhooks en serverless.</td>
+                <td>Equilibrio entre coste y control.</td>
+                <td>Necesita una arquitectura de orquestación y autenticación cruzada.</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <p class="muted">Recomendación: conservar UI en Next.js, externalizar agentes CPU-intensivos (vuln-scan, sbom, SAST) a contenedores gestionados o jobs batch; usar serverless para webhooks, health checks y pequeñas tareas.</p>
+        </section>
+
+        <section id="improvements">
+          <h2>Mejoras y optimizaciones (detalladas)</h2>
+
+          <h3>Escalabilidad</h3>
+          <ul class="muted">
+            <li>Desacoplar ejecución de agentes: mover agentes pesados a un pool de trabajadores (Kubernetes Jobs o ECS) y usar una cola (Redis/BullMQ o SQS) para despachar tareas; mantener la app ligera.</li>
+            <li>Shard de datos para BD si la escala lo requiere (multi-tenant por org shard) y particionamiento de tablas grandes (Event).</li>
+          </ul>
+
+          <h3>Rendimiento</h3>
+          <ul class="muted">
+            <li>Caching agresivo de consultas read-heavy (HostingerData, monarx) con TTL configurables y invalidación en cambios manuales (clearHostingerCache).</li>
+            <li>Batching de llamadas externas (p. ej. agrupar dominios para escaneo) y throttling para respetar límites de API de terceros.</li>
+          </ul>
+
+          <h3>Coste y modelos</h3>
+          <ul class="muted">
+            <li>Híbrido model usage: ejecutar agentes deterministas con alta frecuencia y reservar llamadas al modelo (Anthropic) para runs nocturnos o cuando cambia el estado significativamente.</li>
+            <li>Cachear salidas del modelo por (orgId + prompt-hash) para evitar repeticiones y reducir tokens consumidos.</li>
+          </ul>
+
+          <h3>Observabilidad</h3>
+          <ul class="muted">
+            <li>Instrumentar trazas (OpenTelemetry) y métricas (Prometheus + Grafana). Exportar duraciones de agentes y latencias de APIs externas.</li>
+            <li>Centralizar logs estructurados (JSON) con correlación por sweepId y requestId.</li>
+          </ul>
+
+          <h3>Resiliencia y seguridad</h3>
+          <ul class="muted">
+            <li>Retries exponenciales con jitter para llamadas externas y circuit-breakers por endpoint (Hostinger, Anthropic).</li>
+            <li>Rotación de secretos y uso de un vault (HashiCorp Vault, Azure Key Vault) para credenciales (ANTHROPIC_API_KEY, HOSTINGER_API_TOKEN, S3 keys).</li>
+          </ul>
+
+          <h3>Testing y QA</h3>
+          <ul class="muted">
+            <li>End-to-end reproducible via <code>verify-loop.mts</code> approach: crear harnesses que construyan entornos efímeros para tests.</li>
+            <li>Fuzz y property-based testing sobre validación de schema de insights.</li>
+          </ul>
+        </section>
+
+        <section id="wp-approach">
+          <h2>Opción: integración menos invasiva con WordPress</h2>
+
+          <p class="muted">Si muchos clientes usan WordPress, ofrecer una integración en forma de plugin reduce fricción. Aquí hay dos enfoques:</p>
+
+          <h3>1) Plugin ligero que envía snapshots al API</h3>
+          <p class="muted">El plugin envía datos no sensibles (WP version, plugins list hashed, basic headers) a un endpoint protegido de Korrith para análisis fuera del sitio. El plugin se instala desde WP admin y usa WP Cron para envíos periódicos.</p>
+
+          <pre><code>/**
+ * simple-korrith.php — esqueleto de plugin
+ * Plugin Name: Korrith Connector
+ */
+add_action('rest_api_init', function(){
+  register_rest_route('korrith/v1','/ping',{ 'methods':'POST','callback':'korrith_ping' });
+});
+
+function korrith_ping($req){
+  // Recoger datos mínimos y enviar a Korrith
+  $payload = [ 'site' => get_site_url(), 'wp_version' => get_bloginfo('version'), 'plugins' => array_keys(get_plugins()) ];
+  wp_remote_post('https://app.korrith.com/incoming/wp-snapshot', ['body'=>json_encode($payload), 'headers'=>['Authorization'=>'Bearer YOUR_TOKEN']]);
+  return rest_ensure_response(['ok'=>true]);
+}
+</code></pre>
+
+          <p class="muted">Ventajas: instrucción mínima para clientes, ejecución local, control de privacidad. Desventajas: confiar en que el plugin esté actualizado; necesidad de manejar/perdonar fallos de red.</p>
+
+          <h3>2) Usar plugins de seguridad existentes como data source</h3>
+          <p class="muted">Plugins como Wordfence, WPScan, Sucuri ya hacen escaneos. Implementar un conector que lea su API/outputs (cuando estén instalados) y envíe resultados a Korrith, evitando duplicar scans.</p>
+        </section>
+
+        <section id="header-snippet">
+          <h2>Snippet en &lt;head&gt; (menos invasivo)</h2>
+
+          <p class="muted">Para recolección pasiva o beaconing de eventos ligeros (p. ej. uptime, headers), se puede ofrecer un snippet JS que el cliente pegue en el <code>&lt;head&gt;</code>. Debe ser minimal, respetar privacidad y no ejecutar scans invasivos.</p>
+
+          <pre><code>&lt;!-- Korrith beacon: pega en &lt;head&gt; --&gt;
+&lt;script&gt;(function(){
+  try{
+    const p = { url:location.hostname, ua:navigator.userAgent };
+    navigator.sendBeacon('https://ingest.korrith.com/beacon', JSON.stringify(p));
+  }catch(e){}
+})();&lt;/script&gt;
+</code></pre>
+
+          <p class="muted">Uso: recolecta señales leves para enriquecer el inventario sin ejecución de scans. Recomendable para clientes que no desean instalar plugins o exponer credenciales.</p>
+
+          <p class="muted"><strong>Limitación:</strong> no reemplaza scans reales (TLS/headers/port). Útil para detección de actividad y detección de presencia.</p>
+        </section>
+
+        <section id="model-cost">
+          <h2>Optimización del uso de modelo (Argus / Anthropic)</h2>
+
+          <h3>Pautas</h3>
+          <ul class="muted">
+            <li>Pre-filtrar y consolidar el contexto: enviar solo los campos relevantes por org antes de llamar al modelo.</li>
+            <li>Usar cache por prompt-hash y TTL para evitar re-evaluar el mismo estado.</li>
+            <li>Aplicar umbrales: llamar al modelo solo si cambios importantes (nuevos eventos críticos, variación de score).</li>
+            <li>Mezclar modelos: usar un modelo más económico para detección temprana y reservar modelos grandes para resúmenes/decisiones.</li>
+            <li>Definir límites de tokens y usar salida parseable (JSON schema) para reducir post-procesamiento y errores.</li>
+          </ul>
+
+          <h3>Ejemplo de flujo híbrido</h3>
+          <pre><code>// 1) Ejecutar agentes deterministas
+// 2) Calcular fingerprint del estado
+// 3) Si fingerprint nuevo o cambios significativos -> llamar a Anthropic
+// 4) Cachear la salida: cache.set(fingerprint, insights)</code></pre>
+        </section>
+
+        <section id="security">
+          <h2>Seguridad y privacidad</h2>
+
+          <ul class="muted">
+            <li>Minimizar PII enviado a modelos y a endpoints externos: cuando sea necesario, anonimizar o hash (ej. emails, IPs truncadas).</li>
+            <li>Autenticación mútua opcional (mTLS) para endpoints sensibles (ingest de plugins, métricas agent) si se requiere mayor confianza.</li>
+            <li>Audit trail completo para acciones automatizadas (AuditEvent ya presente): conservar traza de quién/qué disparó cada cambio.</li>
+            <li>Consentimiento y opt-out: para integraciones cliente (plugin/snippet) exponer controles de consentimiento y documentación de datos enviados.</li>
+          </ul>
+        </section>
+
+        <section id="roadmap">
+          <h2>Plan de implementación sugerido</h2>
+          <ol class="muted">
+            <li>Medir: instrumentar métricas y crear dashboards de coste (model tokens, tiempos de agente).</li>
+            <li>Desacoplar: extraer agentes más pesados a runners separados (jobs o contenedores).</li>
+            <li>Implementar caché & pre-filtering para Argus, agregar prompt-hash cache.</li>
+            <li>Prototipo WP plugin + ingest endpoint con autenticación por token; lanzar beta con clientes voluntarios.</li>
+            <li>Optimizar llamadas al modelo: establecer políticas de frecuencia y modelos por tipo de tarea.</li>
+            <li>Auditoría de seguridad y hardening (rotación de secretos, vault).</li>
+          </ol>
+
+          <p class="muted">Estimación: prototipo WP plugin + header snippet (2–3 semanas), desacoplar agentes y caching (3–6 semanas), optimización de modelo y observabilidad (2–4 semanas).</p>
+        </section>
+
+      </main>
+    </div>
+
+    <footer style="padding:12px 20px;color:var(--muted);border-top:1px solid var(--border);">
+      <!-- Comentario: Footer con siguiente paso sugerido -->
+      Archivo creado en la raíz: <strong>mejoras.html</strong>. ¿Quieres que haga commit de ambos archivos y cree un PR con la documentación?
+    </footer>
+  </body>
+</html>

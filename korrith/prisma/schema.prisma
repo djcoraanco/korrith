@@ -1,0 +1,1664 @@
+// Korrith data model. Multi-tenant from day one: every record that belongs to a
+// tenant carries an orgId and every query in the app filters on it.
+//
+// Phase 1 adds the spine: the system of record (Client, Site, Asset, Domain,
+// Contact), the unified Event layer, the Insight lifecycle, Initiatives
+// (approvals), and an immutable AuditEvent log.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrgType {
+  operator
+  client
+}
+
+enum UserRole {
+  owner
+  admin
+  member
+  // The client principal (Client-login Stage 0). A client user is bound to exactly one Client
+  // (clientId NOT NULL, enforced by the user_client_principal_ck CHECK) and, from Stage 1, is pinned
+  // to its own client scope. An operator (owner|admin|member) NEVER carries a clientId. Inert until a
+  // client user is provisioned (Stage 3); nothing creates one yet.
+  client
+}
+
+enum ClientStatus {
+  active
+  prospect
+  paused
+  archived
+}
+
+// The service-tier ladder a client is subscribed to (the entitlement model's plan axis). The values are
+// the five marketing tiers; each maps to a capability set in src/lib/entitlements.ts (the single source of
+// truth), grounded in the documented L1/L2/L3 service layers. NULL on a Client means no plan is set yet
+// (honest pre-subscription), never silently the lowest tier. `sovereign` = Assurance-Sovereign; `mssp` =
+// MSSP-Portfolio. The Korrith owner/estate is NOT a plan value -- it is ungated by construction in code.
+enum PlanTier {
+  essentials
+  professional
+  enterprise
+  sovereign
+  mssp
+}
+
+// Whether a client's subscription is paying/live. `inactive` (the default) is an honest unpaid state, not
+// access; `trialing` and `active` are live access. The journey gate reads `active` plus the per-user
+// first-login-after-activation marker (User.onboardedAt) -- it never treats an inactive account as active.
+enum SubscriptionStatus {
+  inactive
+  trialing
+  active
+}
+
+enum SiteStatus {
+  active
+  staging
+  offline
+  archived
+}
+
+enum AssetKind {
+  server
+  host
+}
+
+// The full asset-type set for the general AssetRecord (the foundation of the asset-centric model). Only
+// `website` is populated by the Site backfill in this phase; the rest exist so the record supports the
+// full set even though nothing reads them yet. An unknown type reads `other` honestly.
+enum AssetType {
+  website
+  webapp
+  software
+  system
+  host
+  database
+  data_store
+  cloud_account
+  network_device
+  api
+  other
+}
+
+enum AuthorType {
+  user
+  argus
+  automation
+}
+
+enum ActorType {
+  user
+  argus
+  automation
+  system
+}
+
+enum LogScope {
+  platform
+  module
+  client
+  website
+}
+
+enum TargetType {
+  platform
+  module
+  client
+  website
+}
+
+enum ChangeType {
+  major
+  minor
+  patch
+}
+
+enum Severity {
+  info
+  low
+  medium
+  high
+  critical
+}
+
+enum InsightState {
+  open
+  acknowledged
+  resolved
+  accepted
+}
+
+enum InitiativeStatus {
+  pending
+  approved
+  executing
+  done
+  dismissed
+}
+
+enum RunStatus {
+  queued
+  running
+  success
+  failed
+}
+
+enum BackupKind {
+  backup
+  restore_test
+}
+
+enum BackupStatus {
+  success
+  failed
+}
+
+enum AgentKind {
+  builtin
+  custom
+}
+
+model Org {
+  id        String   @id @default(cuid())
+  name      String
+  type      OrgType  @default(operator)
+  createdAt DateTime @default(now())
+
+  users             User[]
+  clients           Client[]
+  sites             Site[]
+  assets            Asset[]
+  domains           Domain[]
+  contacts          Contact[]
+  moduleStates      ModuleState[]
+  versionLog        VersionLogEntry[]
+  events            Event[]
+  eventSummaries    EventSummary[]
+  insights          Insight[]
+  initiatives       Initiative[]
+  auditEvents       AuditEvent[]
+  runs              AutomationRun[]
+  agentDefs         AgentDefinition[]
+  hostAgents        HostAgent[]
+  hostAgentTokens   HostAgentEnrollmentToken[]
+  hostAgentEvidence HostAgentEvidence[]
+  hostAgentAuths    HostAgentAuthorization[]
+  activeTestAuths   ActiveTestAuthorization[]
+  activeTestKill    ActiveTestKillSwitch?
+  phishingSims      PhishingSimulation[]
+  assetRecords      AssetRecord[]
+  assetEdges        AssetEdge[]
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String?
+  passwordHash String?
+  role         UserRole @default(member)
+  orgId        String
+  org          Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+  // The first-login-after-activation one-shot marker. NULL means this user has not yet been through the
+  // post-activation journey; the (later) gate fires when the client's subscription is active and this is
+  // NULL, and sets it on completion. Per-user so each user of a client sees the first-run journey once.
+  // The owner/estate account is ungated by construction and never routed through the journey regardless.
+  onboardedAt  DateTime?
+
+  // Client-login Stage 0 (additive, INERT). A client user is bound to exactly one Client; an operator
+  // (owner|admin|member) has clientId NULL. The role<=>clientId invariant is enforced by the
+  // user_client_principal_ck CHECK (see the 0055 migration) AND defensively in authorize(). onDelete
+  // Restrict: a Client with any client user cannot be deleted out from under it (SetNull would leave a
+  // role='client' row with a NULL clientId, violating the invariant). NOTHING reads clientId for scope
+  // yet -- getActiveScope/authz still resolve exactly as today; deriving scope from it is Stage 1.
+  clientId     String?
+  client       Client?  @relation("ClientUsers", fields: [clientId], references: [id], onDelete: Restrict)
+  // Revocation primitives, added now so the migration is done once; the per-request revocation check is
+  // wired in Stage 3 (a stateless JWT cannot be revoked server-side without one of these being consulted).
+  disabledAt   DateTime?
+  tokenVersion Int       @default(0)
+  // Client-login S3c -- the RESERVED external-identity seam (additive, INERT). A future federated/SSO login
+  // (OIDC/SAML) or client-certificate login for enterprise/government clients would carry the IdP's OPAQUE
+  // SUBJECT identifier here; a password user leaves it NULL. HARD LINE: this is an opaque IdP-subject reference
+  // ONLY ("subject X at org Y"), it is NEVER a raw government ID / national ID / SSN-equivalent -- the IdP
+  // handles the card/eID + PIN and Korrith never captures or stores a real identity number. NOTHING reads or
+  // writes externalId in S3c; authorize() runs only the password branch. Reserved now (expand-only) so the SSO
+  // stage never reshapes a live User table, the same forward-compat move as the revocation primitives above.
+  externalId   String?
+
+  @@index([orgId])
+  @@index([clientId])
+}
+
+// Client-login Stage 3a: a single-use, expiring invite an operator issues AGAINST AN EXISTING Client. The
+// token itself is returned once and never stored -- only its SHA-256 hash (mirrors the host-agent enrollment
+// token). Consuming it (set-password) creates a role='client' User bound to that same clientId via
+// user.create ONLY -- NEVER a Client/Org. Plain string ids + DB FKs (in the 0056 migration, ON DELETE
+// CASCADE) so no back-relation edits are needed on Org/Client (same pattern as SupplyChainAssuranceLink).
+model ClientUserInvite {
+  id           String    @id @default(cuid())
+  orgId        String // the operator org
+  clientId     String // an EXISTING Client in orgId (validated at issue + a DB FK); the future User.clientId
+  email        String // the invitee; the future User.email (lower-cased)
+  tokenHash    String    @unique // SHA-256 of the random kinv_ token; the token itself is never stored
+  role         String    @default("client")
+  expiresAt    DateTime
+  usedAt       DateTime? // single-use: set atomically on consume
+  usedByUserId String? // the client User created on consume
+  createdBy    String? // the operator who issued it
+  createdAt    DateTime  @default(now())
+
+  @@index([orgId])
+  @@index([orgId, clientId])
+  @@index([email])
+}
+
+// ---- System of record -------------------------------------------------------
+
+model Client {
+  id                       String       @id @default(cuid())
+  name                     String
+  status                   ClientStatus @default(active)
+  notes                    String?
+  // Optional brand logo for white-label: a data url stored by the owner-facing
+  // upload. When set, the shell shows it as the brand mark on this client's
+  // profile; when null, the mark falls back to the Korrith icon.
+  logo                     String?
+  // Whether this client takes card payments (a commerce client). Drives the PCI DSS
+  // readiness lens: PCI is in scope only for a commerce client, not-in-scope otherwise.
+  commerce                 Boolean      @default(false)
+  // Whether this client places a digital product on the EU market. Drives the CRA
+  // (EU Cyber Resilience Act) readiness assessment: in scope only when true.
+  euMarket                 Boolean      @default(false)
+  // The per-client business-criticality signal Argus folds into its risk RANKING (never the
+  // deterministic posture score): "standard" | "elevated" | "critical". A higher criticality
+  // ranks the same technical severity higher on this client's assets. Prioritization only.
+  criticality              String       @default("standard")
+  // Whether this client is a CIRCIA covered entity (a critical-infrastructure-sector entity). Drives the
+  // CIRCIA / Executive-Order incident-reporting READINESS lens. NULL means honest-unknown (applicability
+  // not set), true means covered entity, false means not covered. A readiness lens only, never a legal
+  // determination; it moves no posture score.
+  coveredEntity            Boolean?
+  // Per-client authorization for the active weak/default-credential test on exposed
+  // services (a Layer 3 boundary). Off by default; the exposed-service deepening only
+  // attempts credentials on a client whose operator has explicitly authorized it.
+  credentialTestAuthorized Boolean      @default(false)
+  // Per-client authorization for reading the client's cloud posture (a read-only cloud role). Off by
+  // default; cloud attack-path exposure and validation for a client are honest-unavailable until the
+  // client has authorized cloud reads. Owned-cloud (estate) is owned-first and needs no client flag.
+  cloudAuthorized          Boolean      @default(false)
+  // Where this client's alerts are delivered (an email or webhook). Null until set.
+  alertContact             String?
+  // Operator-provided business-impact inputs for the bounded financial-exposure overlay (the Layer-1
+  // posture score is never moved by them). NULL means the operator has not supplied the figure, so the
+  // overlay reads honest-unavailable rather than conjuring a number. assetValueUsd: the in-scope assets'
+  // estimated value; annualRevenueUsd: annual revenue; sensitiveRecordCount: count of sensitive records
+  // (PII / payment / health) the client holds. Whole USD / counts only.
+  assetValueUsd            Int?
+  annualRevenueUsd         Int?
+  sensitiveRecordCount     Int?
+  // ---- Entitlement model (the subscribing entity is the Client) --------------------------------------
+  // The subscribed service tier. NULL = no plan set yet (honest pre-subscription); a capability check on a
+  // no-plan client reads not-entitled, never a fabricated inclusion. Maps to a capability set in
+  // src/lib/entitlements.ts (single source of truth). Set manually today; billing will populate it later.
+  plan                     PlanTier?
+  // Whether the subscription is paying/live. Default inactive (unpaid). The journey gate reads `active`.
+  subscriptionStatus       SubscriptionStatus @default(inactive)
+  // When the subscription first went active -- the activation signal the journey gate pairs with the
+  // per-user User.onboardedAt marker. NULL until first activation.
+  subscriptionActivatedAt  DateTime?
+  // The Dev-Assistant add-on flag: an orthogonal capability granted per-client, independent of the tier.
+  devAssistant             Boolean      @default(false)
+  orgId                    String
+  org                      Org          @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdAt                DateTime     @default(now())
+  updatedAt                DateTime     @updatedAt
+
+  sites        Site[]
+  contacts     Contact[]
+  assetRecords AssetRecord[]
+  assetEdges   AssetEdge[]
+  // Client-login Stage 0: the client users bound to this Client (role='client'). Empty until a client
+  // user is provisioned (Stage 3). Back-relation only; no column on Client.
+  clientUsers  User[]        @relation("ClientUsers")
+
+  @@index([orgId])
+}
+
+model Contact {
+  id        String   @id @default(cuid())
+  name      String
+  email     String?
+  phone     String?
+  role      String?
+  orgId     String
+  org       Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clientId  String
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orgId])
+  @@index([clientId])
+}
+
+// A server or host a site lives on.
+model Asset {
+  id        String    @id @default(cuid())
+  name      String
+  kind      AssetKind @default(server)
+  provider  String?
+  hostname  String?
+  ipv4      String?
+  status    String?
+  orgId     String
+  org       Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  sites Site[]
+
+  @@index([orgId])
+}
+
+// The general AssetRecord: the foundation of the asset-centric model. It is a NEW, separate model from
+// the legacy `Asset` above (a server/host a Site lives on); this records any asset (a website, host,
+// database, cloud account, ...). This phase is PURELY ADDITIVE: nothing reads it yet, no existing reader
+// switches to it, and no Site column is removed. Every existing Site is backfilled into exactly one
+// `website` AssetRecord (linked by sourceSiteId), owned by the same Client the Site is owned by, with
+// crownJewel, dataSensitivityYears, and the ownership-verified state copied from the Site so the record
+// mirrors it. ownershipVerified is the SAME candidate-until-verified gate Site uses (isDomainScannable
+// of the site's domain). identifier is the addressable id (a domain for a website), honest-null where an
+// asset has no network identifier. It moves no score and is read by no capability, surface, or report.
+model AssetRecord {
+  id                   String    @id @default(cuid())
+  orgId                String
+  org                  Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clientId             String // the owning client; mirrors the origin Site's client exactly (the estate owns its own)
+  client               Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  type                 AssetType @default(other) // an unknown type reads `other` honestly
+  name                 String
+  identifier           String? // the addressable id (a domain / hostname / account id / connection target); honest-null where none
+  crownJewel           Boolean   @default(false)
+  dataSensitivityYears Int?
+  ownershipVerified    Boolean   @default(false) // the same candidate-until-verified gate Site uses (isDomainScannable)
+  sourceSiteId         String?   @unique // the transitional link back to the origin Site; the idempotency key for the backfill
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  // Grounded relationships in the exposure graph (Phase C1, additive). An asset can be the SOURCE
+  // (outgoingEdges) or the non-Site TARGET (incomingEdges) of a relationship. A website asset is not a
+  // graph node (it is represented by its Site), so in practice only non-website assets carry edges.
+  outgoingEdges AssetEdge[] @relation("AssetEdgeFrom")
+  incomingEdges AssetEdge[] @relation("AssetEdgeTo")
+
+  @@index([orgId])
+  @@index([clientId])
+  @@index([type])
+}
+
+// How an asset relationship was established. NEVER assumed or defaulted: the creator must state it.
+//   - operator_declared: an operator asserted the link. Candidate-until-verified (shown as candidate).
+//   - evidence_observed: the link was observed from real evidence (grounded). Reserved for an evidence
+//     producer in a later phase; this phase only creates operator_declared links.
+enum AssetEdgeSource {
+  operator_declared
+  evidence_observed
+}
+
+// A grounded relationship in the exposure graph (Phase C1, PURELY ADDITIVE structure). It connects a
+// SOURCE AssetRecord to a TARGET that is either another AssetRecord (asset -> asset) or a Site (asset ->
+// website). Every edge carries its SOURCE (operator_declared | evidence_observed), never assumed. Nothing
+// in the existing graph reasoning reads this yet: HNDL, blast-radius, attack-path and every existing graph
+// metric are byte-identical with these rows present. An asset with no edge is honestly ISOLATED (no
+// fabricated, no default-reachable edge). The reasoning extension is a later phase. It moves no score.
+model AssetEdge {
+  id          String          @id @default(cuid())
+  orgId       String
+  org         Org             @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clientId    String // the owning client; mirrors the source asset's client (client-boundary)
+  client      Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  fromAssetId String
+  fromAsset   AssetRecord     @relation("AssetEdgeFrom", fields: [fromAssetId], references: [id], onDelete: Cascade)
+  toAssetId   String? // exactly one of toAssetId / toSiteId is set (a CHECK constraint in the migration)
+  toAsset     AssetRecord?    @relation("AssetEdgeTo", fields: [toAssetId], references: [id], onDelete: Cascade)
+  toSiteId    String?
+  toSite      Site?           @relation("AssetEdgeToSite", fields: [toSiteId], references: [id], onDelete: Cascade)
+  relation    String // a short operator-stated relationship label (e.g. "reads from", "hosted on")
+  source      AssetEdgeSource // required; never defaulted (the candidate-vs-observed truth lives here)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  @@index([orgId])
+  @@index([clientId])
+  @@index([fromAssetId])
+  @@index([toAssetId])
+  @@index([toSiteId])
+}
+
+model Site {
+  id        String     @id @default(cuid())
+  name      String
+  label     String?
+  url       String?
+  status    SiteStatus @default(active)
+  // Operator-designated crown jewel: this site holds a sensitive asset / data the operator most cares
+  // about. The blast-radius assessment flags when a graph-reachable set touches a crown jewel, so
+  // "high-value" is grounded in operator truth, not only a node-kind heuristic. It moves no score.
+  crownJewel Boolean   @default(false)
+  // The operator-stated data-sensitivity LIFETIME in years: how long the data behind this crown jewel
+  // stays sensitive. Used by the harvest-now-decrypt-later (HNDL) assessment to forward-date when
+  // harvested-now traffic becomes exposed (data still sensitive when the channel's classical crypto can
+  // be broken). Null = lifetime not stated, so HNDL reads honest-unavailable for that flow (never a
+  // fabricated date). It moves no score.
+  dataSensitivityYears Int?
+  orgId     String
+  org       Org        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clientId  String
+  client    Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  assetId   String?
+  asset     Asset?     @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  domain    Domain?
+  // A Site can be the TARGET of an asset relationship (an asset connects to a website's Site). Additive
+  // (Phase C1); a Site is never the SOURCE of an asset edge (the source is always an AssetRecord).
+  incomingAssetEdges AssetEdge[] @relation("AssetEdgeToSite")
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  @@index([orgId])
+  @@index([clientId])
+  @@index([assetId])
+}
+
+model Domain {
+  id            String    @id @default(cuid())
+  // A domain is unique across the whole system and binds to exactly one client
+  // (through its site). The name is the authorization boundary, so it is globally
+  // unique: the same domain cannot be claimed by two clients.
+  name          String    @unique
+  registrar     String?
+  tlsExpiresAt  DateTime?
+  lastCheckedAt DateTime?
+  orgId         String
+  org           Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  siteId        String    @unique
+  site          Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  // ---- Authorization gate ----------------------------------------------------
+  // A domain must prove ownership before Korrith will scan it. The status is the
+  // single gate on scanning: only "verified" is scannable. Only the live backend
+  // check (a confirmed token match) may set "verified"; no other code path does.
+  // pending | verified | verification_failed | recheck_failed
+  verificationStatus   String    @default("pending")
+  // A unique random challenge token for this (client, domain). The owner publishes
+  // it as a DNS TXT record or a well-known file; the backend confirms it.
+  verificationToken    String?
+  // dns-txt | file (which method last confirmed the token), null until verified.
+  verificationMethod   String?
+  verifiedAt           DateTime?
+  // The captured proof behind a "verified" state: the resolver/endpoint queried,
+  // the raw TXT values or fetched body returned, and the timestamp. "verified" is
+  // backed by this record, never a bare boolean.
+  verificationEvidence Json?
+  // Whether this is a registrable root (binds approval) or a subdomain (covered by
+  // a verified root via Layer 1 enumeration).
+  isRoot               Boolean   @default(true)
+  // root-self-serve | subdomain-auto | additional-root
+  verificationKind     String    @default("root-self-serve")
+  // For additional roots beyond a client's first self-serve root: null for the
+  // self-serve root and subdomains; pending-approval | approved otherwise. An
+  // additional root cannot be verified or scanned until an operator approves it.
+  rootApproval         String?
+  // Reserved for a later signed-scope legal artifact (the section 7 authorization
+  // reference). Left here intentionally; not populated or enforced in this build.
+  signedScopeRef       String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orgId])
+  @@index([orgId, verificationStatus])
+}
+
+// ---- Unified event layer ----------------------------------------------------
+
+model Event {
+  id         String   @id @default(cuid())
+  orgId      String
+  org        Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  source     String
+  type       String
+  severity   Severity @default(info)
+  entityType String
+  entityId   String
+  payload    Json     @default("{}")
+  createdAt  DateTime @default(now())
+
+  insights Insight[]
+
+  @@index([orgId, entityType, entityId])
+  @@index([orgId, createdAt])
+}
+
+// Daily rollup of raw events older than the retention window. The retention job
+// aggregates raw events into these summary rows and prunes the originals, so the
+// table stays small while the long-term counts are preserved.
+model EventSummary {
+  id       String   @id @default(cuid())
+  orgId    String
+  org      Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  day      DateTime
+  source   String
+  type     String
+  severity Severity @default(info)
+  count    Int      @default(0)
+
+  @@unique([orgId, day, source, type, severity])
+  @@index([orgId, day])
+}
+
+// ---- Insight lifecycle ------------------------------------------------------
+
+model Insight {
+  id                 String       @id @default(cuid())
+  orgId              String
+  org                Org          @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  title              String
+  severity           Severity     @default(medium)
+  status             InsightState @default(open)
+  sourceAgent        String
+  entityType         String
+  entityId           String
+  recommendation     String?
+  eventId            String?
+  event              Event?       @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  createdAt          DateTime     @default(now())
+  resolvedAt         DateTime?
+  // Argus grounding spine: the real finding ids this insight was DERIVED FROM, so
+  // every Argus-produced reasoning conclusion traces to findings that actually exist.
+  // Empty for a first-class finding (it IS the evidence); populated for an Argus
+  // reasoning insight that correlates other findings. The grounding guard fails if an
+  // Argus risk insight cites no backing finding or a finding that does not exist.
+  derivedFrom        String[]     @default([])
+  // The proof a finding was auto-resolved by a real passing re-scan: the verifying
+  // scan date, the sweep that ran it, and the passing evidence. Null until a
+  // re-scan closes it; cleared again if the check regresses and the finding reopens.
+  resolutionEvidence Json?
+  // Finding-detail S4: the reader's structured, typed facts for THIS finding (the CVE /
+  // package / version / port / EOL / origins it computed, captured before they are
+  // flattened into the title/recommendation text). Null for older findings and for
+  // readers that have not yet adopted it (the detail extractors fall back to text
+  // parsing when it is absent). Purely additive; the text is never reduced.
+  evidence           Json?
+
+  // Risk acceptance: a documented, auditable acceptance distinct from open and
+  // resolved. An operator accepts a finding WITH a written rationale; actor and
+  // timestamp are recorded. acceptSignature is the finding's material signature at
+  // acceptance, so a later sweep can re-open it if that signature materially changes.
+  // Cleared when the finding re-opens. Accepted is never silent suppression.
+  acceptedAt          DateTime?
+  acceptedBy          String?
+  acceptanceRationale String?
+  acceptSignature     String?
+
+  // Layer 3 Phase 2 (safe active validation): a finding is "confirmed_live" only when a gated,
+  // non-destructive probe actually confirmed the exposure is live and reachable; null means
+  // detected-but-unvalidated (honest, never falsely confirmed). validationAttemptedAt records the
+  // last gated probe attempt (so an unconfirmable finding reads "validation attempted, not
+  // confirmed", never confirmed); validationEvidence is the probe proof (probe type, method,
+  // observation, the authorization and gate decision, and the timestamp).
+  validationStatus    String? // null = detected; "confirmed_live" = actively validated
+  validatedAt         DateTime?
+  // Honest freshness for continuous validation: validatedAt is the FIRST proof (it never moves on a
+  // re-run, so the assurance ledger's "first validated" stays truthful); reValidatedAt is the recency,
+  // the last time a gated re-validation re-confirmed the proof. A proven finding whose recency
+  // (reValidatedAt ?? validatedAt) is older than the freshness window reads STALE, never silently
+  // assumed still-true. Null until the first re-validation; set only by a gated re-confirm.
+  reValidatedAt       DateTime?
+  validationAttemptedAt DateTime?
+  validationEvidence  Json?
+
+  // On-demand remediation retest provenance: when an operator last retested this finding and the
+  // honest outcome (closed / still-present / scan-unavailable / re-validated / unconfirmed). A finding
+  // still closes ONLY through the real verify loop (a passing re-scan stored in resolutionEvidence),
+  // never on the retest request itself; these are provenance, not a close signal.
+  lastRetestAt        DateTime?
+  lastRetestOutcome   String?
+
+  initiatives Initiative[]
+
+  @@index([orgId, status])
+  @@index([orgId, entityType, entityId])
+  @@index([orgId, createdAt])
+  @@index([eventId])
+}
+
+// ---- Approvals --------------------------------------------------------------
+
+model Initiative {
+  id             String           @id @default(cuid())
+  orgId          String
+  org            Org              @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  title          String
+  rationale      String?
+  proposedAction String
+  severity       Severity         @default(medium)
+  sourceAgent    String?
+  insightId      String?
+  insight        Insight?         @relation(fields: [insightId], references: [id], onDelete: SetNull)
+  status         InitiativeStatus @default(pending)
+  playbookRef    String?
+  decidedBy      String?
+  decidedAt      DateTime?
+  createdAt      DateTime         @default(now())
+  // The real finding ids this remediation initiative RESOLVES (the grounding spine).
+  derivedFrom    String[]         @default([])
+
+  @@index([orgId, status])
+  @@index([insightId])
+}
+
+// ---- Audit log (immutable) --------------------------------------------------
+
+model AuditEvent {
+  id         String    @id @default(cuid())
+  orgId      String
+  org        Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  actorType  ActorType @default(user)
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String
+  before     Json?
+  after      Json?
+  createdAt  DateTime  @default(now())
+
+  @@index([orgId, entityType, entityId])
+  @@index([orgId, createdAt])
+}
+
+// ---- Existing platform models ----------------------------------------------
+
+model ModuleState {
+  id        String   @id @default(cuid())
+  moduleId  String
+  orgId     String
+  org       Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  settings  Json     @default("{}")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([orgId, moduleId])
+  @@index([orgId])
+}
+
+model VersionLogEntry {
+  id          String     @id @default(cuid())
+  orgId       String
+  org         Org        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  authorType  AuthorType @default(user)
+  authorId    String?
+  authorName  String?
+  scope       LogScope
+  targetType  TargetType
+  targetId    String?
+  targetLabel String?
+  changeType  ChangeType @default(minor)
+  title       String
+  description String?
+  links       Json       @default("[]")
+  createdAt   DateTime   @default(now())
+
+  @@index([orgId])
+  @@index([orgId, scope])
+  @@index([orgId, targetType, targetId])
+  @@index([orgId, changeType])
+}
+
+model AutomationRun {
+  id         String    @id @default(cuid())
+  orgId      String
+  org        Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  workflow   String
+  status     RunStatus @default(queued)
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  summary    String?
+
+  @@index([orgId])
+}
+
+// An agent definition on the spine. Built-in agents (cert-watch, argus-core)
+// live in code; a row here records per-org overrides such as the enabled state.
+// Custom agents built from the UI live entirely as rows here and run a harmless
+// heartbeat executor on their schedule until real logic is implemented. Org
+// scoped. The (orgId, agentId) pair is unique so toggles and edits upsert.
+model AgentDefinition {
+  id             String    @id @default(cuid())
+  orgId          String
+  org            Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  agentId        String
+  kind           AgentKind @default(custom)
+  name           String
+  description    String?
+  target         String?
+  cadenceMinutes Int       @default(1440)
+  enabled        Boolean   @default(true)
+  createdBy      String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([orgId, agentId])
+  @@index([orgId])
+}
+
+// A persisted record of every cybersecurity sweep. Written when a sweep
+// completes, this is the audit trail behind the history pages: who triggered it
+// (an acting user, or the system when the run came in over service auth), the
+// timestamp, the client and domains in scope, the report that resulted, and a
+// result summary (score, grade, open-findings count). Org scoped; clientId is a
+// scalar (no relation) so a deleted client still leaves the history intact and
+// the estate audit stays complete. An estate-wide sweep has scope "estate" and
+// a null clientId.
+model SweepRun {
+  id                String   @id @default(cuid())
+  orgId             String
+  scope             String   @default("client")
+  clientId          String?
+  clientName        String?
+  domains           String[]
+  triggeredByType   String   @default("user")
+  triggeredByUserId String?
+  triggeredByLabel  String
+  reportId          String?
+  score             Int?
+  grade             String?
+  openFindings      Int      @default(0)
+  // Posture snapshot at sweep time, per scope: the severity breakdown of the open
+  // findings (so the trend can plot counts by severity), and the minimum days to
+  // certificate expiry across the in-scope domains (null when no cert was read).
+  // These make each SweepRun a real posture snapshot for trends and alert deltas.
+  sevCritical       Int      @default(0)
+  sevHigh           Int      @default(0)
+  sevMedium         Int      @default(0)
+  sevLow            Int      @default(0)
+  sevInfo           Int      @default(0)
+  minCertDays       Int?
+  // The definitive TERMINAL state of the sweep that produced this record, written in a finally so a run is
+  // never left ambiguously open. "completed" = every capability ran (clean or with findings);
+  // "completed_incomplete" = the sweep finished but N capabilities failed soft (did not complete this sweep);
+  // "failed" = the scope sweep itself failed (failureReason carries why). A partial sweep is honestly
+  // "completed_incomplete", never silently "completed", so the score is never read as a clean complete one.
+  status                  String   @default("completed")
+  incompleteCount         Int      @default(0)
+  incompleteCapabilities  String[] @default([])
+  failureReason           String?
+  createdAt         DateTime @default(now())
+
+  @@index([orgId, createdAt])
+  @@index([orgId, clientId, createdAt])
+  @@index([orgId, scope, clientId, createdAt])
+}
+
+// The authoritative, DB-backed no-double-run lock for a full sweep, keyed by org. Acquisition is an atomic
+// compare-and-set (INSERT ... ON CONFLICT ... DO UPDATE ... WHERE expiresAt < now()), so two operators, two
+// app containers sharing this database, or an overlapping scheduled-plus-manual trigger can never start a
+// second concurrent sweep: the second trigger fails to acquire and reflects the running sweep. The holder
+// renews expiresAt while the sweep runs; a crashed holder's lock simply expires after the stale window (the
+// crash backstop), after which a new trigger may take over. Honest: a held lock is a real running sweep.
+model SweepLock {
+  orgId      String   @id
+  holder     String
+  acquiredAt DateTime @default(now())
+  expiresAt  DateTime
+
+  @@index([expiresAt])
+}
+
+// In-app alerts log. After a scheduled sweep, real threshold breaches (a cert
+// near expiry, a new finding since the last sweep, a posture-score drop beyond a
+// threshold) are recorded here and dispatched through the configured channel
+// (webhook and/or email). Recording happens even when no channel is configured,
+// so an alert is never lost; dispatchedVia is then "none" honestly. De-dupe is by
+// dedupeKey: a condition fires once and stays "active" until it clears, then it
+// may fire again. Org scoped by scalar (no relation), like SweepRun, so the log
+// survives a client or org deletion as an audit trail.
+model Alert {
+  id            String    @id @default(cuid())
+  orgId         String
+  scope         String    @default("client")
+  clientId      String?
+  clientName    String?
+  type          String
+  severity      Severity  @default(medium)
+  title         String
+  detail        String?
+  dedupeKey     String
+  status        String    @default("active")
+  dispatchedVia String    @default("none")
+  payload       Json      @default("{}")
+  createdAt     DateTime  @default(now())
+  clearedAt     DateTime?
+
+  @@index([orgId, status, createdAt])
+  @@index([orgId, clientId, createdAt])
+  @@index([orgId, dedupeKey, status])
+}
+
+// Host-agent control plane (Phase 0). The trust root for every future host-internal
+// agent: read-only, security-first. An agent is enrolled per host, bound to a client
+// and an authorized capability scope, and authenticates with a per-agent scoped
+// credential plus end-to-end payload signing against its registered public key. We
+// store only the public key and a hashed credential reference, never a plaintext secret.
+enum HostAgentStatus {
+  pending
+  active
+  revoked
+}
+
+enum HostAgentAuthorizationStatus {
+  draft // drafted by the operator, awaiting the client's e-signature
+  client_signed // the client has e-signed via the signing link, awaiting estate review
+  active // estate-countersigned (client-signed AND countersigned): the only state that gates enrollment open
+  rejected // the estate rejected the client-signed authorization in review; re-issue a link to restart
+  revoked
+}
+
+// A per-client, per-host SCOPE AUTHORIZATION: the recorded, two-party-signed engagement that
+// permits a client-owned host to be enrolled at all. The prove-on-own-companies-first and
+// signed-SOW discipline as an enforced gate, not policy: no current, fully-countersigned (active)
+// authorization covering the exact host and the requested capability scope means no enrollment
+// token can be issued. The two-party flow: the operator drafts it and issues a secure, single-use,
+// expiring CLIENT SIGNING LINK (no client account); the client e-signs by name and title via that
+// link (status client_signed); the estate reviews and countersigns (status active) or rejects. No
+// secrets and no end-user PII are stored here beyond the signatory name and title on each side
+// (the operator authorizedBy / countersignedBy and the client clientSignedBy / clientSignedTitle),
+// by deliberate audit design. The signing link is stored only as a hash, never the token itself.
+model HostAgentAuthorization {
+  id             String                       @id @default(cuid())
+  orgId          String
+  org            Org                          @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clientId       String // the client this authorization covers (the estate is the owned-asset path, no record needed)
+  owned          Boolean                      @default(false) // an explicitly owned asset (never an implicit bypass)
+  engagementRef  String // the SOW / engagement reference (no secrets)
+  hosts          String[] // the authorized host identifiers
+  capabilities   String[] // the authorized capability scope (a subset of the catalog)
+  authorizedBy   String // the operator-side signatory who drafted the authorization (name / title)
+  acknowledgedBy String                       @default("") // the client signatory name, mirrored from clientSignedBy on e-signature (kept for display continuity)
+  startsAt       DateTime
+  expiresAt      DateTime
+  status         HostAgentAuthorizationStatus @default(draft)
+
+  // The secure client signing link (single-use, expiring). Only the hash is stored, never the
+  // token. Issued at draft, consumed on client signature, re-issuable after a rejection.
+  signLinkTokenHash String?   @unique
+  signLinkIssuedAt  DateTime?
+  signLinkExpiresAt DateTime?
+
+  // The client e-signature provenance (captured via the link, no login). Name and title only as
+  // signatory PII; clientSignMeta holds the request metadata (ip, user agent) of the signing event.
+  clientSignedBy    String? // the client signatory's name
+  clientSignedTitle String? // the client signatory's title
+  clientSignedAt    DateTime?
+  clientSignMeta    Json? // request metadata of the e-signature event (ip, user agent); no signatory PII beyond name/title
+
+  // The versioned consent the client acknowledged before signing (online-only consent gate). The
+  // content hash binds the acknowledgment to the exact wording shown; no PII, version and hash only.
+  consentVersion String?
+  consentHash    String?
+  consentAckAt   DateTime?
+
+  // The estate review countersignature (status active) or rejection (status rejected).
+  countersignedBy String? // the estate reviewer's name / title
+  countersignedAt DateTime?
+  rejectedReason  String?
+  rejectedAt      DateTime?
+
+  // The executed agreement PDF, generated on countersign from the authorization record (Schedule A,
+  // both signatures, consent version and hash). Stored against the authorization and downloadable.
+  executedPdf         Bytes?
+  executedAgreementAt DateTime?
+
+  revokedAt DateTime?
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orgId])
+  @@index([orgId, clientId])
+  @@index([orgId, clientId, status])
+}
+
+model HostAgent {
+  id             String          @id @default(cuid())
+  orgId          String
+  org            Org             @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clientId       String? // the client whose host this agent reports for (null = estate host)
+  host           String // the host identifier (hostname or label)
+  publicKey      String // the agent's registered public key (Ed25519 SPKI PEM)
+  credentialHash String // SHA-256 of the per-agent scoped credential (never the secret itself)
+  status         HostAgentStatus @default(active)
+  capabilities   String[] // the authorized capability ids this agent may report (signed scope)
+  enrolledAt     DateTime?
+  lastSeenAt     DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@index([orgId])
+  @@index([orgId, clientId])
+  @@index([orgId, status])
+}
+
+model HostAgentEnrollmentToken {
+  id            String    @id @default(cuid())
+  orgId         String
+  org           Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clientId      String?
+  host          String
+  capabilities  String[]
+  tokenHash     String    @unique // SHA-256 of the one-time enrollment token (never the token itself)
+  expiresAt     DateTime
+  usedAt        DateTime?
+  usedByAgentId String?
+  createdBy     String?
+  createdAt     DateTime  @default(now())
+
+  @@index([orgId])
+}
+
+model HostAgentEvidence {
+  id         String   @id @default(cuid())
+  orgId      String
+  org        Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  agentId    String
+  clientId   String?
+  host       String
+  capability String
+  nonce      String // unique per agent, the replay guard
+  issuedAt   DateTime // the signed timestamp the agent stamped on the payload
+  receivedAt DateTime @default(now())
+  payload    Json // the already-minimized evidence (PII rules enforced at ingest)
+  createdAt  DateTime @default(now())
+
+  @@unique([agentId, nonce])
+  @@index([orgId])
+  @@index([orgId, clientId, capability])
+}
+
+// ---- Layer 3: active-testing Rules of Engagement and the safety foundation -------------------
+// The active-testing authorization (Rules of Engagement) lifecycle, on the same two-party signing
+// pattern as the read-only host-agent authorization but DISTINCT and stronger: it authorizes ACTIVE
+// (potentially disruptive) testing of exact targets, so it carries authorized test types and
+// intensity, a permitted time window, a STAGING vs PRODUCTION designation, a stronger active-testing
+// consent, and a hosting-provider AUP attestation. It is the recorded gate; nothing active runs
+// without it. Off by default: an authorization must be explicitly ARMED, time-boxed to its window.
+enum ActiveTestAuthorizationStatus {
+  draft // drafted by the operator, awaiting the client's e-signature
+  client_signed // the client has e-signed via the signing link, awaiting estate review
+  active // estate-countersigned (or estate owned-asset): the only state that can be armed
+  rejected // the estate rejected the client-signed authorization in review
+  revoked
+}
+
+model ActiveTestAuthorization {
+  id            String                        @id @default(cuid())
+  orgId         String
+  org           Org                           @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clientId      String? // the client this authorization covers; null is the estate OWNED-ASSET path
+  owned         Boolean                       @default(false) // an explicitly owned asset (never an implicit bypass)
+  engagementRef String // the SOW / engagement reference (no secrets)
+
+  // The exact scope: the precise hosts and domains this authorization permits active testing of, the
+  // authorized test types, and the intensity. The gate matches a target against these EXACTLY.
+  targetHosts   String[] // exact host identifiers in scope
+  targetDomains String[] // exact domains in scope
+  testTypes     String[] // the authorized active test types (a subset of the catalog)
+  intensity     String // the authorized intensity ceiling (low | standard | aggressive)
+  environment   String // the designation: "staging" permits staging targets only; "production" permits production
+
+  startsAt DateTime // the permitted time window start
+  expiresAt DateTime // the permitted time window end
+  authorizedBy String // the operator-side signatory who drafted the authorization (name / title)
+  status   ActiveTestAuthorizationStatus @default(draft)
+
+  // The autonomic safety governor's per-engagement LIMITS, enforced inside the one gate
+  // (canRunActiveTest). All null = unlimited (the gate behaves exactly as before). The governor can
+  // only RESTRICT: a cap or a halt only denies more, it never grants authorization. maxActions caps the
+  // total authorized actions for the engagement (a blast-radius ceiling); maxTargets caps the distinct
+  // targets it may touch (blast radius); maxConcurrency caps the authorized actions allowed to start
+  // within a short rolling window (a rate ceiling). haltedAt set means an anomaly-halt has stopped the
+  // engagement: every action under it is denied with the recorded reason until a human re-authorizes.
+  maxActions     Int?
+  maxTargets     Int?
+  maxConcurrency Int?
+  haltedAt       DateTime?
+  haltedReason   String?
+
+  // The hosting-provider Acceptable Use Policy attestation (recorded for EVERY authorization,
+  // including the estate owned-asset path): the operator attests the provider AUP permits this test.
+  aupProvider   String? // the hosting provider whose AUP was checked
+  aupAttestedBy String? // the operator who attested the AUP (name / title)
+  aupAttestedAt DateTime?
+
+  // The instability acknowledgment for the highest-instability capabilities (Layer 3 Phase 5,
+  // adversary emulation): the signatory acknowledges that autonomous, chained emulation can be
+  // disruptive and is staging-only. The gate REFUSES adversary-emulation unless this is present on
+  // the covering authorization. Recorded with the acknowledging signatory (name / title).
+  instabilityAck   Boolean @default(false)
+  instabilityAckBy String?
+  instabilityAckAt DateTime?
+
+  // The secure client signing link (single-use, expiring). Only the hash is stored. Estate
+  // owned-asset authorizations carry no link (no counterparty to sign).
+  signLinkTokenHash String?   @unique
+  signLinkIssuedAt  DateTime?
+  signLinkExpiresAt DateTime?
+
+  // The client e-signature provenance (captured via the link, no login). Name and title only.
+  clientSignedBy    String?
+  clientSignedTitle String?
+  clientSignedAt    DateTime?
+  clientSignMeta    Json? // request metadata of the e-signature event (ip, user agent); no signatory PII
+
+  // The stronger active-testing consent the client acknowledged (the client acknowledges active and
+  // potentially disruptive testing). Content-hashed to the exact wording shown.
+  consentVersion String?
+  consentHash    String?
+  consentAckAt   DateTime?
+
+  // The estate review countersignature (status active) or rejection. For an estate owned-asset path
+  // the operator is recorded as the countersignatory at creation.
+  countersignedBy String?
+  countersignedAt DateTime?
+  rejectedReason  String?
+  rejectedAt      DateTime?
+
+  // The executed Rules of Engagement agreement PDF, generated on countersign for a client
+  // authorization (Schedule A from the record, both signatures, consent version and hash).
+  executedPdf         Bytes?
+  executedAgreementAt DateTime?
+
+  // ARMING (off by default). An active authorization can be explicitly armed for an engagement,
+  // time-boxed to the window; it auto-disarms at armExpiresAt. armedAt null means disarmed.
+  armedAt      DateTime?
+  armedBy      String?
+  armExpiresAt DateTime?
+
+  revokedAt DateTime?
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orgId])
+  @@index([orgId, clientId])
+  @@index([orgId, status])
+}
+
+// The global, tenant-wide kill-switch: a single control that immediately disarms everything and
+// halts all active testing. One row per org (absent means not tripped). Tripping is instant and
+// audited; nothing can be armed again until it is explicitly reset.
+model ActiveTestKillSwitch {
+  id            String    @id @default(cuid())
+  orgId         String    @unique
+  org           Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  tripped       Boolean   @default(false)
+  trippedAt     DateTime?
+  trippedBy     String?
+  trippedReason String?
+  resetAt       DateTime?
+  resetBy       String?
+  updatedAt     DateTime  @updatedAt
+}
+
+// Authorized phishing AWARENESS simulation. The only capability that targets real people, so it is
+// consent-first and safe-by-construction: it MEASURES awareness and DELIVERS training, it NEVER
+// harvests credentials. It runs ONLY under a signed per-engagement authorization (the
+// ActiveTestAuthorization gate) AND a recorded consent that an awareness program exists. Metrics are
+// AGGREGATE only: no named individual, no email, no submitted value is ever stored.
+model PhishingSimulation {
+  id              String   @id @default(cuid())
+  orgId           String
+  org             Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clientId        String? // null = owned staff (owned-staff-first); set = a client engagement
+  // The active+armed authorization that gates the send, and the recipient scope (a recipient email
+  // DOMAIN, never named individuals) and aggregate recipient count it covers.
+  authorizationId String?
+  recipientScope  String // the recipient email domain in scope (e.g. "staff.example"); no named people
+  recipientCount  Int     @default(0) // aggregate count of the authorized recipient scope
+
+  // The recorded consent that an awareness program exists (content-hashed to the exact wording). The
+  // simulation is DENIED without it, even with an authorization.
+  awarenessConsentBy      String?
+  awarenessConsentVersion String?
+  awarenessConsentHash    String?
+  awarenessConsentAt      DateTime?
+
+  status String @default("configured") // configured | sent | halted
+
+  // Aggregate TRAINING METRICS only (no named individual, ever). formSubmittedCount counts how many
+  // submitted the training form; the submitted VALUE is discarded unread and is never stored.
+  sentCount              Int @default(0)
+  deliveredCount         Int @default(0)
+  openedCount            Int @default(0)
+  clickedCount           Int @default(0)
+  formSubmittedCount     Int @default(0)
+  trainingCompletedCount Int @default(0)
+
+  // The head of the tamper-evident forensic custody chain for this simulation.
+  custodyHead  String?
+  custodyCount Int    @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  custody PhishingCustodyEvent[]
+
+  @@index([orgId])
+}
+
+// The append-only, hash-chained forensic custody log for a phishing simulation. Each event carries a
+// content hash of the event type and the aggregate count ONLY (no PII, no submitted value), and a chain
+// hash linking it to the prior event, so the custody record is tamper-evident.
+model PhishingCustodyEvent {
+  id           String             @id @default(cuid())
+  orgId        String
+  simulationId String
+  simulation   PhishingSimulation @relation(fields: [simulationId], references: [id], onDelete: Cascade)
+  seq          Int
+  eventType    String // sent | opened | clicked | form-submitted | training-completed | halted | denied
+  contentHash  String // sha256(seq|eventType|aggregateCount|ts): NO PII, NO submitted value
+  chainHash    String // sha256(prevChainHash|contentHash)
+  createdAt    DateTime           @default(now())
+
+  @@unique([orgId, simulationId, seq])
+  @@index([orgId, simulationId])
+}
+
+// Platform level backup and restore-test history. Not tenant scoped.
+model BackupRun {
+  id         String       @id @default(cuid())
+  kind       BackupKind   @default(backup)
+  status     BackupStatus @default(success)
+  location   String?
+  sizeBytes  BigInt?
+  durationMs Int?
+  detail     String?
+  createdAt  DateTime     @default(now())
+
+  @@index([kind, status, createdAt])
+}
+
+// Curated security and quantum news, captured by Argus via scheduled web searches.
+// Region-scoped (US default), categorized, deduped by contentHash. Summaries are
+// SHORT paraphrases in Argus's own words (never article text), always with a source
+// link. Never invented: an item exists only because a real search returned it.
+model NewsItem {
+  id            String   @id @default(cuid())
+  title         String
+  summary       String
+  category      String
+  region        String
+  sourceName    String
+  sourceUrl     String
+  publishedAt   DateTime
+  fetchedAt     DateTime @default(now())
+  // The dedupe key (sha256 of the normalized title + source url). A repeated story
+  // stores once; a re-fetch skips it.
+  contentHash   String   @unique
+  relevanceNote String?
+  createdAt     DateTime @default(now())
+
+  @@index([region, publishedAt])
+  @@index([region, category])
+}
+
+// An honest run log for every news fetch: the region, the cadence that drove it,
+// the outcome (ok, empty, failed, skipped) with the item count and any error, and
+// when it ran. On a failure the last-good items are kept and the feed reads stale;
+// a story is NEVER invented.
+model NewsFetchRun {
+  id        String   @id @default(cuid())
+  region    String
+  cadence   String
+  status    String
+  itemCount Int      @default(0)
+  error     String? // the precise reason for this run's outcome (error / empty / parse-miss / stale)
+  // The provider identity actually used (the real live web-search provider vs an injected stub), so
+  // an operator can tell at a glance whether prod ran the real search or a test stub.
+  providerId String?
+  // The honest diagnostics captured on a real run: response content-block counts by type, final text
+  // length, JSON parse success, and item counts before and after dedupe. Makes a 0-item outcome
+  // legible (errored, searched-but-empty, or parse-miss) instead of a silent empty.
+  diagnostics Json?
+  ranAt     DateTime @default(now())
+
+  @@index([region, ranAt])
+}
+
+// Layer 3 Phase 6: the tamper-evident, append-only assurance evidence record. A hash-chained log of
+// the validation and closure events for a scope: each event carries a contentHash of its data (a
+// reference, never PII or a plaintext secret) and a chainHash linking the prior event, so any later
+// alteration of a stored proof breaks the chain and is detectable on verify. Phase 6 only READS the
+// Phase 2 to 5b outputs and records its own evidence chain; it runs no active test.
+model AssuranceEvidenceEvent {
+  id          String   @id @default(cuid())
+  orgId       String
+  scopeKey    String   // "estate" or "client:<clientId>"
+  seq         Int      // position in the per-scope chain (0-based)
+  eventType   String   // validated | closed | reopened
+  refId       String   // the validation finding this event records
+  phase       String   // the validation phase that produced it
+  contentHash String   // sha256 of the canonical event data (references and hashes only)
+  chainHash   String   // sha256(prior chainHash + this contentHash)
+  recordedAt  DateTime @default(now())
+
+  // Idempotent: the same event content is recorded once. A genuinely new event (a new validation or
+  // a closure) has a distinct contentHash and is appended.
+  @@unique([orgId, scopeKey, eventType, refId, contentHash])
+  @@index([orgId, scopeKey, seq])
+}
+
+// The current chain head per scope: the head hash and the event count, the anchor a verify compares
+// the recomputed chain against. Detects a fully recomputed tamper as well as a single altered event.
+model AssuranceChainHead {
+  id         String   @id @default(cuid())
+  orgId      String
+  scopeKey   String
+  headHash   String
+  eventCount Int      @default(0)
+  updatedAt  DateTime @updatedAt
+
+  @@unique([orgId, scopeKey])
+}
+
+// The unified forensic chain-of-custody: ONE per-scope, tamper-evident, append-only custody record over
+// the existing validated evidence, folding in the phishing custody events so there is not a second
+// custody mechanism. Each entry records what was collected (entryType), by which capability (collectedBy),
+// when (collectedAt), how (method), the source it traces to (source + refId + backingRef), and the
+// prior-hash link (chainHash), so the chain verifies end to end and breaks visibly at the exact altered
+// item. Only VALIDATED evidence and real authorized custody events enter; detected-but-unvalidated is
+// excluded (the same line as the evidence packs). It is a custody record, NOT a legal attestation.
+model ForensicCustodyEvent {
+  id          String   @id @default(cuid())
+  orgId       String
+  scopeKey    String // "estate" or "client:<clientId>"
+  seq         Int // position in the per-scope unified chain (0-based)
+  source      String // "validated-evidence" | "phishing"
+  refId       String // the source ledger event id this custody entry traces to (a real event)
+  backingRef  String // the real finding id (validated evidence) or simulation id (phishing)
+  entryType   String // validated | closed | reopened | sent | opened | clicked | form-submitted | ...
+  collectedBy String // the capability or agent that collected the evidence (a user-facing capability name)
+  method      String // how it was collected (references only; no PII, no plaintext secret)
+  collectedAt DateTime // when the evidence was collected
+  contentHash String // sha256 of the canonical entry (references and hashes only)
+  chainHash   String // sha256(prior chainHash + this contentHash)
+  recordedAt  DateTime @default(now())
+
+  @@unique([orgId, scopeKey, contentHash])
+  @@index([orgId, scopeKey, seq])
+}
+
+// The per-org signing key for verifiable posture attestations. Ed25519 (asymmetric) so a third party
+// can verify a signature with the PUBLIC key alone, without trusting Korrith. Post-quantum (ML-DSA)
+// signing is not available in this runtime, so the algorithm is honestly recorded as classical and the
+// attestation carries an honest "PQ signing pending" note; a PQ claim is never fabricated. In
+// production the private key belongs in a KMS/HSM; the self-contained build stores it here.
+model AttestationKey {
+  id          String    @id @default(cuid())
+  orgId       String // NOT @unique: the inert rotation seam -- multiple keys per org are representable so
+  // rotation/lineage are addable later without reshaping reads. Today there is exactly ONE active key per org.
+  algorithm   String // "ed25519" (classical; PQ pending)
+  postQuantum Boolean   @default(false)
+  publicKey   String // PEM (public record; kept so attestations embed the verifying key)
+  privateKey  String? // NULLABLE: the private key lives on the Tailscale-only signing host, not here. Nulled by
+  // the Part-2 data migration once the host is verified; never read on the signing path.
+  publicKeyId String // sha256 fingerprint of the public key (the trust anchor a verifier pins)
+  retiredAt   DateTime? // null = the single ACTIVE key; the inert rotation marker (machinery deferred)
+  createdAt   DateTime  @default(now())
+
+  @@index([orgId, retiredAt])
+}
+
+// A verifiable posture attestation: a signed object stating ONLY ledger-backed validated state for a
+// scope, anchored to the forensic custody chain. An ASSESSMENT, never a certification or guarantee;
+// honest-empty when there is no validated state. The signed body is stored so a third party can verify
+// it (1.2) and so its lifecycle (1.3) can be managed. The estate kind is a PORTFOLIO attestation:
+// counts and distribution only, with no single client's data.
+model Attestation {
+  id           String   @id @default(cuid())
+  orgId        String
+  kind         String // "client" | "estate-portfolio"
+  scopeKey     String // "estate" or "client:<clientId>"
+  scopeLabel   String // the client's own identity (client kind) or "estate portfolio" (estate kind)
+  issuedAt     DateTime
+  contentHash  String // sha256 of the canonical signed body
+  custodyHead  String // the forensic custody chain head this attestation is anchored to ("" when empty)
+  algorithm    String // the signature algorithm ("ed25519")
+  postQuantum  Boolean  @default(false)
+  signature    String // base64 signature over the canonical body
+  publicKey    String // PEM of the verifying public key (also pinned via publicKeyId)
+  publicKeyId  String
+  body         Json // the full signed body (claims / portfolio / disclaimer), so it verifies offline
+  empty        Boolean  @default(false)
+  // Lifecycle (set by 1.1 to active; managed by 1.3): an attestation can expire or be revoked when the
+  // posture materially changes; a revoked or expired attestation verifies (1.2) as such with a reason.
+  status       String   @default("active") // active | expired | revoked
+  expiresAt    DateTime?
+  revokedAt    DateTime?
+  revokedReason String?
+  // Lifecycle (1.3): the attestation's freshness derived from the recency of the validations behind it
+  // (a stale attestation reads stale, never silently assumed current), and the link to the attestation
+  // that supersedes it when it is refreshed on a cadence.
+  freshness     String?  // fresh | stale
+  freshnessAsOf DateTime?
+  supersededById String?
+  createdAt    DateTime @default(now())
+
+  @@index([orgId, scopeKey])
+}
+
+// A transparency log of attestation verifications run through the ledger-backed verification service.
+// The offline (no-account) signature verification writes nothing; this records only the service-side
+// ledger cross-checks so a holder can see their attestation was verified. No PII, no verifier identity
+// beyond an optional opaque context label.
+model AttestationVerification {
+  id            String   @id @default(cuid())
+  orgId         String
+  attestationId String
+  result        String // genuine | invalid | stale | revoked | expired
+  reason        String
+  context       String? // an optional opaque label (no PII)
+  verifiedAt    DateTime @default(now())
+
+  @@index([orgId, attestationId])
+}
+
+// A verifiable proof-of-non-exposure claim (1.4): a tested-absent record bounded to EXACTLY a real
+// executed test that ran and returned absent. It attaches ONLY to a finding closed by a genuine
+// verifying re-scan (resolutionEvidence.verifyingScanEventId): the specific exposure, the specific
+// scope/entity, and the time it ran. An untested exposure is honest-unavailable and NEVER recorded
+// here (the load-bearing rule). A bounded, queryable, custody-anchored negative.
+// The post-quantum migration assurance loop (2.3): the vulnerable-crypto subset routed to the
+// remediation partner, then re-proven fixed. The assurance-loop discipline applied to crypto: a
+// migration item closes (status migrated) ONLY on a real re-proof that the asset's domain now reads a
+// PQC-safe primitive in the live inventory (reproofEventId is the real inventory reading), NEVER on the
+// handoff or a partner claim. The ledger shows migration progress over time. It moves no score.
+model PqcMigrationItem {
+  id              String   @id @default(cuid())
+  orgId           String
+  scopeKey        String // "estate" or "client:<clientId>"
+  domain          String
+  assetRef        String // the crypto asset ref at routing
+  algorithm       String // the vulnerable algorithm at routing
+  statusAtRouting String // deprecated-by-2030 | disallowed-by-2035
+  status          String   @default("routed") // routed | migrated
+  handoffRef      String // groups the subset routed together
+  routedAt        DateTime @default(now())
+  reprovenAt      DateTime? // when a real re-proof confirmed a PQC-safe primitive
+  reproofAlgorithm String? // the PQC-safe algorithm read at re-proof
+  reproofEventId  String? // the live inventory reading (posture event) that re-proved it
+  updatedAt       DateTime @updatedAt
+
+  @@unique([orgId, scopeKey, assetRef])
+  @@index([orgId, scopeKey])
+}
+
+model NonExposureClaim {
+  id                   String   @id @default(cuid())
+  orgId                String
+  scopeKey             String // "estate" or "client:<clientId>"
+  findingId            String
+  exposure             String // the specific exposure title that was tested
+  entityType           String
+  entityId             String
+  testedAt             DateTime // when the verifying test ran
+  verifyingScanEventId String // the real executed test (the verifying scan event) that returned absent
+  proofHash            String // binds the claim to exactly this finding, test, time and scope
+  custodyRef           String? // the closed-event custody-chain link
+  attestationId        String?
+  createdAt            DateTime @default(now())
+
+  @@unique([orgId, scopeKey, findingId, verifyingScanEventId])
+  @@index([orgId, scopeKey])
+}
+
+// A verifiable proof-of-remediation claim: a bounded record that ONE specific exposure was FOUND on a
+// stated date and PROVEN-CLOSED on a stated date by a REAL re-validation (a passing re-scan for an
+// outside-in finding, or a gated breach re-proof for a leaked credential). Mirrors NonExposureClaim (the
+// bounded-claim template) plus foundAt + reValidationEventId + reValidatedAt so the claim states "found on
+// X, proven-closed on Y by re-validation Z". The proof hash binds it to exactly this finding, original
+// test, found-time, scope and re-validation, so it cannot be stretched to a blanket clean. It attaches
+// ONLY to a real re-validation; a finding merely marked fixed, or still exposed on re-validation, never
+// produces a claim. Signed and custody-anchored through the SAME attestation infrastructure (no parallel
+// signer). PURELY ADDITIVE: a new table only; no existing table changes shape.
+model RemediationClaim {
+  id                  String   @id @default(cuid())
+  orgId               String
+  scopeKey            String // "estate" or "client:<clientId>"
+  findingId           String
+  exposure            String // the specific exposure title that was found and proven-closed
+  entityType          String
+  entityId            String
+  foundAt             DateTime // when the exposure was first found/validated
+  reValidationEventId String // the REAL re-validation (verifyingScanEventId for a re-scan, or a breach-reproof marker)
+  reValidatedAt       DateTime // when the re-validation ran and proved the exposure absent/dead
+  proofHash           String // binds the claim to exactly this finding, original test, found-time, scope and re-validation
+  custodyRef          String? // the closed-event custody-chain link
+  attestationId       String?
+  createdAt           DateTime @default(now())
+
+  @@unique([orgId, scopeKey, findingId, reValidationEventId])
+  @@index([orgId, scopeKey])
+}
+
+// The CISA Known Exploited Vulnerabilities (KEV) catalog as a first-class sweep input. A public,
+// global catalog (not org-scoped): each entry is a CVE the US CISA has confirmed exploited in the
+// wild, with its federal patch DUE DATE and the known-ransomware-use flag. A finding whose CVE is on
+// this catalog is marked known-exploited and ranked up (a PRIORITY OVERLAY only; it never moves the
+// posture score or a finding's severity). Deduped by cveId; refreshed daily.
+model KevEntry {
+  id                String   @id @default(cuid())
+  cveId             String   @unique
+  vendorProject     String
+  product           String
+  vulnerabilityName String
+  dateAdded         DateTime
+  dueDate           DateTime? // the CISA federal patch deadline; the deadline clock only counts a real one
+  requiredAction    String
+  knownRansomwareUse Boolean  @default(false)
+  fetchedAt         DateTime @default(now())
+
+  @@index([cveId])
+  @@index([dueDate])
+}
+
+// An honest run log for every KEV catalog fetch: the outcome (ok / empty / stale / failed) with the
+// item count and any error, and when it ran. On a failure the last-good catalog is kept and the feed
+// reads stale; the catalog is NEVER wiped or fabricated.
+model KevFetchRun {
+  id        String   @id @default(cuid())
+  status    String
+  itemCount Int      @default(0)
+  error     String?
+  ranAt     DateTime @default(now())
+
+  @@index([ranAt])
+}
+
+// A discovered external asset (a subdomain or related host) found OUTSIDE-IN from a real
+// certificate-transparency or DNS signal, attributed to the client whose declared apex it sits under.
+// SCOPE DISCIPLINE: a discovered asset Korrith cannot confirm belongs to the client is a CANDIDATE only;
+// it is NEVER auto-scanned or scored until ownership is verified through the existing domain-verification
+// gate. status: candidate | verified-in-scope | dismissed. It is honest and partial by nature.
+model DiscoveredAsset {
+  id          String   @id @default(cuid())
+  orgId       String
+  clientId    String
+  hostname    String
+  source      String // "ct-log" | "passive-dns" | "apex-dns"
+  status      String   @default("candidate")
+  firstSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
+  evidence    Json? // the real signal that surfaced it (cert id, dns record), never fabricated
+
+  @@unique([orgId, clientId, hostname])
+  @@index([orgId, clientId])
+  @@index([orgId, status])
+}
+
+// An honest run log for every external-surface discovery run: the outcome (ok / empty / unavailable /
+// stale), how many assets the query returned, and how many were NEW against the prior known set. A
+// provider outage records "unavailable" and keeps the last-good set; it never wipes or fabricates.
+model AssetDiscoveryRun {
+  id         String   @id @default(cuid())
+  orgId      String
+  clientId   String?
+  status     String
+  discovered Int      @default(0)
+  newCount   Int      @default(0)
+  error      String?
+  ranAt      DateTime @default(now())
+
+  @@index([orgId, ranAt])
+}
+
+// A confirmed breach / infostealer exposure of one of a client's OWN verified assets. PII DISCIPLINE
+// (load-bearing): Korrith reports the EXPOSURE, never the secret. This row stores ONLY a sha256
+// fingerprint of the leaked secret plus metadata (which asset, breach vs stealer, date, count); the
+// plaintext password, cookie or token is NEVER stored or displayed. exposureType: credential |
+// corporate-account | stealer-log. sourceType: breach | stealer.
+model BreachExposure {
+  id           String    @id @default(cuid())
+  orgId        String
+  clientId     String
+  asset        String // the client's own verified domain / email-domain that matched
+  exposureType String
+  sourceType   String
+  fingerprint  String // sha256 fingerprint of the secret, NEVER the secret itself
+  breachDate   DateTime?
+  count        Int       @default(1)
+  severity     Severity
+  insightId    String?
+  firstSeenAt  DateTime  @default(now())
+  lastSeenAt   DateTime  @default(now())
+
+  @@unique([orgId, clientId, asset, fingerprint])
+  @@index([orgId, clientId])
+}
+
+// An honest run log for every breach-intel run: unavailable (no provider configured), stale (provider
+// errored, last-good kept), empty (a real query with no hits), or ok (hits). Distinct states, never a
+// fabricated clean.
+model BreachIntelRun {
+  id       String   @id @default(cuid())
+  orgId    String
+  clientId String?
+  status   String
+  hitCount Int      @default(0)
+  error    String?
+  ranAt    DateTime @default(now())
+
+  @@index([orgId, ranAt])
+}
+
+// A real lookalike / impersonation domain found for a client's brand (a typosquat, homoglyph or
+// combosquat that genuinely resolves, has a certificate in CT, or is registered). GROUNDING: a row
+// exists ONLY for a candidate proven real by a signal; a generated-but-nonexistent permutation is never
+// stored. SCORE DISCIPLINE: this is an EXTERNAL-threat dimension; it surfaces and alerts but never moves
+// the client's own-surface posture score.
+model ImpersonationDomain {
+  id           String   @id @default(cuid())
+  orgId        String
+  clientId     String
+  brandDomain  String // the client's own domain this lookalike targets
+  candidate    String // the lookalike domain
+  technique    String // omission | insertion | substitution | transposition | homoglyph | tld-swap | combosquat
+  signals      String[] // the real signals proving it: dns | ct | whois | content
+  registeredAt DateTime? // from WHOIS enrichment when available (a freshly registered lookalike is higher risk)
+  severity     Severity
+  firstSeenAt  DateTime @default(now())
+  lastSeenAt   DateTime @default(now())
+  evidence     Json?
+
+  @@unique([orgId, clientId, candidate])
+  @@index([orgId, clientId])
+}
+
+// An honest run log for every brand-impersonation scan: ok / empty / unavailable (provider outage,
+// last-good kept). candidatesChecked and newCount make the outside-in, partial nature legible.
+model ImpersonationScanRun {
+  id               String   @id @default(cuid())
+  orgId            String
+  clientId         String?
+  status           String
+  candidatesChecked Int     @default(0)
+  hitCount         Int      @default(0)
+  newCount         Int      @default(0)
+  error            String?
+  ranAt            DateTime @default(now())
+
+  @@index([orgId, ranAt])
+}
+
+// A quota-aware cache for the WPScan Vulnerability Database lookups (cms-scan). Keyed by (component kind,
+// slug, version), with a daily TTL, so repeated sweeps reuse the cached CVE result instead of burning the
+// free daily WPScan quota. GLOBAL and public by nature: it stores only public component identifiers and
+// CVE ids, never any client data. On a 429/outage the last-known cached row is served honest-stale (with
+// its fetchedAt as-of), never a fabricated clean.
+model WpScanCache {
+  cacheKey  String   @id
+  cves      String[] @default([])
+  fetchedAt DateTime @default(now())
+
+  @@index([fetchedAt])
+}
+
+// A TTL cache for the brand-impersonation per-candidate DNS + Certificate-Transparency lookups. A lookalike
+// domain's existence (resolves in DNS) and CT presence change slowly, so each candidate's result is cached
+// with a daily TTL: a sweep reuses fresh-enough results and only re-checks expired ones, collapsing the
+// per-candidate network cost. GLOBAL and public by nature: the row is keyed by the candidate domain (a
+// public generated permutation) and stores only the public DNS/CT signals and the as-of timestamp, never
+// any client identifier or client data, so it respects the client boundary exactly like WpScanCache. On a
+// lookup miss the candidate is honest-partial (no signal fabricated); a cached row is served honest-as-of.
+model ImpersonationCandidateCache {
+  candidate String   @id
+  signals   String[] @default([])
+  checkedAt DateTime @default(now())
+
+  @@index([checkedAt])
+}
+
+// Phase 5.3 -- SUPPLY-CHAIN ASSURANCE. One link in a supply chain whose posture is INDEPENDENTLY verifiable.
+// (Named distinctly from the existing "supply-chain" Magecart/third-party-script monitor, which is an
+// unrelated capability -- no name is shared, to avoid a collision.)
+// PURELY ADDITIVE: a new table only, referenced by plain string ids (no @relation, so no back-relation is
+// added to Client/Org and no existing model changes shape). Nothing reads it yet (the composition module ships
+// alongside but is wired to no surface). Verification and freshness are DERIVE-ON-READ: no verdict and no
+// freshness is cached here. The row records the link and, for an external link, the supplier's shared
+// attestation + the pinned key so it can be re-verified OFFLINE on every render. Two kinds:
+//   internal-client      - a Client already managed (linkedClientId); full lifecycle (stale via the ledger).
+//   external-attestation - a supplier's pasted attestation/bundle (sharedAttestation) + pinned key
+//                          (expectedPublicKeyId); offline verify + signed-expiry freshness, no live re-scan.
+model SupplyChainAssuranceLink {
+  id                  String   @id @default(cuid())
+  orgId               String
+  clientId            String? // the chain owner (a Client id); null = an estate-level chain
+  label               String // the supplier / link name
+  kind                String // "internal-client" | "external-attestation"
+  linkedClientId      String? // internal-client: the managed Client this link points to
+  sharedAttestation   Json? // external-attestation: the supplier's shared attestation/bundle (verified on read)
+  expectedPublicKeyId String? // external-attestation: the supplier's pinned signing-key fingerprint
+  addedAt             DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([orgId, clientId])
+}

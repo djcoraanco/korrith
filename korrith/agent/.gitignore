@@ -1,0 +1,14 @@
+# Build output
+/bin/
+/dist/
+# The compiled binary, anchored so it does NOT also match the SOURCE directory
+# cmd/korrith-agent/ (the old unanchored `korrith-agent` swallowed the entrypoint main.go).
+/korrith-agent
+/cmd/korrith-agent/korrith-agent
+!/cmd/korrith-agent/
+*.exe
+
+# Local run state (keys + enrollment credential must NEVER be committed)
+/state/
+*.pem
+enrollment.json

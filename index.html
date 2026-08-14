@@ -1,0 +1,536 @@
+<!--
+  index.html — Documentación técnica generada automáticamente
+  Notas:
+  - Estructura "Wiki": lateral nav + contenido semántico para fácil navegación.
+  - Comentarios en HTML explican decisiones de estructura para futuros editores.
+  - Guardar como `index.html`.
+-->
+
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Korrith — Documentación Técnica (Auto-generada)</title>
+
+    <style>
+      /* Estilo Wiki básico, limpio y profesional */
+      :root {
+        --bg: #fbfbfb;
+        --panel: #ffffff;
+        --muted: #666;
+        --accent: #003366;
+        --border: #ddd;
+        --code-bg: #f5f7fa;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, "Roboto Mono", "Segoe UI Mono", monospace;
+      }
+      html,body { height:100%; margin:0; font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; background:var(--bg); color:#111; }
+      header { background:var(--panel); border-bottom:1px solid var(--border); padding:16px 20px; display:flex; align-items:center; gap:12px; position:sticky; top:0; z-index:3; }
+      header h1 { margin:0; font-size:1.05rem; color:var(--accent); }
+      .layout { display:flex; min-height:calc(100vh - 72px); }
+      nav.sidebar { width:300px; border-right:1px solid var(--border); background:var(--panel); padding:18px; box-sizing:border-box; }
+      nav.sidebar ul { list-style:none; padding:0; margin:0; font-size:0.95rem; }
+      nav.sidebar li { margin:8px 0; }
+      nav.sidebar a { color:#0b3b66; text-decoration:none; }
+      main { flex:1; padding:22px; box-sizing:border-box; max-width:1400px; margin:0 auto; }
+      section { background:var(--panel); border:1px solid var(--border); padding:18px; margin-bottom:16px; border-radius:6px; }
+      section h2 { margin:0 0 10px 0; font-size:1.05rem; color:var(--accent); }
+      section p { margin:0 0 10px 0; color:var(--muted); }
+      table { width:100%; border-collapse:collapse; margin:12px 0; font-size:0.95rem; }
+      th,td { border:1px solid var(--border); padding:8px 10px; text-align:left; vertical-align:top; background:transparent; }
+      th { background:#f1f5f9; color:#042b4a; font-weight:600; }
+      code, pre { font-family: var(--mono); background:var(--code-bg); padding:6px 8px; border-radius:4px; font-size:0.92rem; color:#082032; }
+      pre { white-space:pre-wrap; padding:12px; overflow:auto; }
+      .muted { color:var(--muted); font-size:0.92rem; }
+      .pill { display:inline-block; padding:4px 8px; border-radius:999px; background:#eef6ff; color:var(--accent); font-weight:600; font-size:0.85rem; }
+      .small { font-size:0.88rem; color:var(--muted); }
+      .code-block { border-left:3px solid var(--border); padding-left:12px; background:linear-gradient(90deg, rgba(0,0,0,0.01), transparent); }
+      .two-col { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+    </style>
+  </head>
+
+  <body>
+    <!-- Comentario: Header conciso con título del documento -->
+    <header>
+      <h1>Korrith — Documentación Técnica</h1>
+      <div class="small muted">Generado automáticamente: catálogo de APIs, scripts, integraciones y variables de entorno</div>
+    </header>
+
+    <div class="layout">
+      <!-- Comentario: La barra lateral sirve como índice rápido tipo Wiki -->
+      <nav class="sidebar" aria-label="Índice de contenidos">
+        <ul>
+          <li><a href="#vision">Visión General y Arquitectura</a></li>
+          <li><a href="#api-catalog">Catálogo de APIs y Endpoints</a></li>
+          <li><a href="#scripts">Scripts y Tareas en Segundo Plano</a></li>
+          <li><a href="#integrations">Integraciones Externas</a></li>
+          <li><a href="#env">Diccionario de Variables de Entorno</a></li>
+          <li><a href="#prisma">Modelos DB relevantes (Prisma)</a></li>
+          <li><a href="#examples">Ejemplos & Snippets</a></li>
+          <li><a href="#notes">Notas de diseño</a></li>
+        </ul>
+      </nav>
+
+      <main>
+        <!-- SECTION: Vision general -->
+        <section id="vision" aria-labelledby="vision-title">
+          <h2 id="vision-title">Visión General y Arquitectura</h2>
+
+          <p>
+            Korrith es una plataforma de operaciones (dashboard) para monitoreo de
+            infraestructura y seguridad. Arquitectura modular: UI Next.js (app),
+            capa de agentes (built-in y custom), banco de datos (Postgres via Prisma),
+            cola/cron (Redis + BullMQ o tick cron), y servicios externos (Hostinger,
+            Monarx, Anthropic, n8n, Tailscale, Coolify). El motor de razonamiento se
+            llama "Argus" y usa la <span class="pill">Anthropic</span>.
+          </p>
+
+          <article>
+            <h3 class="small">Cómo se conectan los agentes</h3>
+            <p class="muted">
+              - Agentes "built-in" viven en el código (ej. <span class="small">cert-watch</span>, <span class="small">argus-core</span>).<br>
+              - Un worker (BullMQ) o un cron tick solicita a la app la lista de agentes
+              a ejecutar; la app expone la ruta autenticada `/api/agents/run` para disparar
+              ejecuciones. El worker solo agenda y despacha, la lógica se ejecuta en el app.
+            </p>
+            <p class="muted">
+              - Argus: lee estado real (BD + eventos), llama a Anthropic si existe
+              `ANTHROPIC_API_KEY`, y persiste "Insight" rows en la BD. Si falta la
+              clave, corre agentes deterministas como fallback (fail-soft).
+            </p>
+          </article>
+        </section>
+
+        <!-- SECTION: API Catalog -->
+        <section id="api-catalog" aria-labelledby="api-title">
+          <h2 id="api-title">Catálogo de APIs y Endpoints</h2>
+
+          <p class="muted">Listado de rutas encontradas en <span class="small">src/app/api</span> y su documentación derivada del código.</p>
+
+          <!-- Tabla principal de endpoints -->
+          <table>
+            <thead>
+              <tr>
+                <th>Ruta</th>
+                <th>Método</th>
+                <th>Propósito</th>
+                <th>Payload / Parámetros</th>
+                <th>Autenticación</th>
+                <th>Origen de datos</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>/api/argus/run</td>
+                <td>POST</td>
+                <td>Dispara una ejecución completa de Argus (estate sweep) para una org.</td>
+                <td>
+                  <div class="small">
+                    Body JSON opcional: <code>{ "orgId": "string (opcional)" }</code>.<br>
+                    Si llama por token de servicio debe pasar orgId en body; sesión de usuario ignora body orgId.
+                  </div>
+                </td>
+                <td>Service bearer token (SERVICE_API_TOKEN) o sesión de operadora (NextAuth).</td>
+                <td>
+                  <div class="small">
+                    Lee estado real desde BD (Prisma): Org, Client, Site, Event, Insight, AutomationRun, etc.
+                    Produce hallazgos mediante Anthropic (si `ANTHROPIC_API_KEY`) — resultado: <strong>Derivado</strong> (insights) basado en datos <strong>Reales</strong>.
+                  </div>
+                </td>
+              </tr>
+
+              <tr>
+                <td>/api/argus/active</td>
+                <td>GET</td>
+                <td>Lee actividad en vivo de Argus (etapa, checks) para la watchfloor.</td>
+                <td>Ninguno.</td>
+                <td>Sesión (getTenant) — session-scoped.</td>
+                <td>Estado en memoria y checks (in-process): <strong>Derivado (estado runtime)</strong>.</td>
+              </tr>
+
+              <tr>
+                <td>/api/agents/scheduled</td>
+                <td>GET</td>
+                <td>Devuelve qué agentes deben programarse y a qué cadencia (para worker/tick)</td>
+                <td>Headers: <code>Authorization: Bearer &lt;SERVICE_API_TOKEN&gt;</code></td>
+                <td>Service bearer token requerido.</td>
+                <td>
+                  <div class="small">
+                    Lee registros en BD (AgentDefinition) y audit log para last-run → <strong>Derivado (desde DB)</strong>.
+                  </div>
+                </td>
+              </tr>
+
+              <tr>
+                <td>/api/agents/run</td>
+                <td>POST</td>
+                <td>Solicita ejecución de un agente (por worker o manual por sesión)</td>
+                <td>
+                  <code>{ "agent": "string", "orgId": "string (opcional)" }</code> (body obligatorio con agente).
+                </td>
+                <td>Sesión (usuario org) o Service token (presentado en Authorization).</td>
+                <td>
+                  <div class="small">
+                    Dispara lógica del agente en el servidor: agentes leen DB y/o hacen checks externos.
+                    Resultado: operaciones sobre DB (eventos, insights, audit) — <strong>Real / Derivado</strong> según el agente.
+                  </div>
+                </td>
+              </tr>
+
+              <tr>
+                <td>/api/clients/sweep</td>
+                <td>POST</td>
+                <td>Corre una barrida Argus limitada a un cliente (re-escaneo de sus dominios).</td>
+                <td><code>{ "clientId": "string (requerido)" }</code></td>
+                <td>Sesión (usuario debe pertenecer a la org).</td>
+                <td>Invoca re-scans (site-posture): <strong>Real</strong> (llamadas HTTPS/TLS + DB).</td>
+              </tr>
+
+              <tr>
+                <td>/api/sites/rescan</td>
+                <td>POST</td>
+                <td>Re-escanear postura de un site (probe real HTTPS/TLS).</td>
+                <td><code>{ "siteId": "string (requerido)" }</code></td>
+                <td>Sesión (usuario de la org).</td>
+                <td><strong>Real</strong> — scan de red/https, persiste eventos y findings en BD.</td>
+              </tr>
+
+              <tr>
+                <td>/api/version-log</td>
+                <td>GET / POST</td>
+                <td>Registrar y listar entradas del Version Log (audit-like; usado por n8n y agentes)</td>
+                <td>
+                  POST: payload validado por <code>versionLogInputSchema</code> (en lib/version-log). Service callers pueden pasar <code>orgId</code> en body (pero orgId usada viene de auth).
+                </td>
+                <td>Sesión o Service token via authorizeServiceRequest.</td>
+                <td><strong>Real</strong> — persiste en tabla <code>VersionLogEntry</code> (Prisma).</td>
+              </tr>
+
+              <tr>
+                <td>/api/auth/*</td>
+                <td>GET / POST</td>
+                <td>Puntos de montaje de NextAuth (sign-in, callback, session)</td>
+                <td>Depende del flujo de NextAuth (CSRF token, credenciales)</td>
+                <td>Config de Auth.js; env: <code>AUTH_SECRET</code>, <code>AUTH_URL</code></td>
+                <td>Autenticación y sesiones (real, DB-backed para usuarios).</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <p class="small muted">Observaciones:</p>
+          <ul class="small muted">
+            <li>Las rutas cron/servicio requieren el token compartido <code>SERVICE_API_TOKEN</code> o el secreto de cron <code>KORRITH_CRON_SECRET</code> (según la ruta).</li>
+            <li>Cuando las operaciones contactan recursos externos (Hostinger/Tailscale/Anthropic), la API puede fallar-soft y la app aplica «placeholders» o rutas alternativas definidas en código.</li>
+          </ul>
+        </section>
+
+        <!-- SECTION: Scripts -->
+        <section id="scripts" aria-labelledby="scripts-title">
+          <h2 id="scripts-title">Scripts y Tareas en Segundo Plano (/scripts)</h2>
+
+          <p class="muted">Resumen de cada script detectado, su propósito, cuándo se ejecuta y qué tablas BD afectan.</p>
+
+          <table>
+            <thead>
+              <tr><th>Script</th><th>Propósito</th><th>Cuándo/Cómo se ejecuta</th><th>Tablas afectadas / Notas</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>scripts/backup.mjs</td>
+                <td>Dump de Postgres (pg_dump) + compresión + subida off-site (Backblaze B2 o S3).</td>
+                <td>Programable (Coolify cron) o manual. Env: <code>DATABASE_URL</code>, B2_*, S3_*.</td>
+                <td>
+                  <div class="small">
+                    Registra una fila en <code>BackupRun</code> vía <code>scripts/lib/record.mjs</code>. No modifica otras tablas de la app.
+                  </div>
+                </td>
+              </tr>
+
+              <tr>
+                <td>scripts/restore.mjs</td>
+                <td>Restaura el último dump en una BD objetivo (destructivo).</td>
+                <td>Manualmente o por tarea; requiere especificar target DB como argumento o env <code>RESTORE_TARGET_DATABASE_URL</code>.</td>
+                <td>No modifica tablas de la app (es una operación externa sobre la BD destino). Útil para recuperación.</td>
+              </tr>
+
+              <tr>
+                <td>scripts/restore-test.mjs</td>
+                <td>Restaura en una BD scratch y verifica que hay tablas y datos; luego borra scratch.</td>
+                <td>Programable tras backups; registra resultado en <code>BackupRun</code>.</td>
+                <td>Lee contadores de <code>information_schema</code> y tablas como <code>Org</code> para verificar integridad; crea <code>BackupRun</code>.</td>
+              </tr>
+
+              <tr>
+                <td>scripts/metrics-agent.mjs</td>
+                <td>Agente que corre en VPS y sirve métricas host (cpu, mem, disk) localmente (recomendado sobre Tailscale).</td>
+                <td>Systemd / servicio en VPS. App lee por <code>METRICS_AGENT_URL</code>.</td>
+                <td>No toca la BD del app; expone endpoint JSON a ser consumido por la app si Hostinger no da métricas.</td>
+              </tr>
+
+              <tr>
+                <td>scripts/worker.mjs</td>
+                <td>Worker BullMQ que agenda y ejecuta agentes (cola Redis). Despacha a <code>/api/agents/run</code>.</td>
+                <td>Servicio persistente (Coolify) con <code>REDIS_URL</code>, <code>SERVICE_API_TOKEN</code>.</td>
+                <td>Indirectamente provoca escrituras en BD (audit events, Insight, SweepRun) cuando los agentes se ejecutan dentro del app.</td>
+              </tr>
+
+              <tr>
+                <td>scripts/agent-tick.mjs</td>
+                <td>Tick simple sin Redis: pide la lista de agentes due y los dispara (ideal como cron).</td>
+                <td>Cron (ej. cada pocos minutos). Requiere <code>SERVICE_API_TOKEN</code>.</td>
+                <td>Como worker, desencadena ejecuciones de agentes que afectan tablas: <code>Event</code>, <code>Insight</code>, <code>SweepRun</code>, <code>AuditEvent</code>.</td>
+              </tr>
+
+              <tr>
+                <td>scripts/retention.mjs</td>
+                <td>Rollup y prune de eventos antiguos (<code>Event</code> → <code>EventSummary</code>).</td>
+                <td>Daily cron; env: <code>DATABASE_URL</code>, <code>EVENT_RETENTION_DAYS</code>.</td>
+                <td>Escribe en <code>EventSummary</code> y borra filas en <code>Event</code> (transacción).</td>
+              </tr>
+
+              <tr>
+                <td>scripts/verify-loop.mts</td>
+                <td>Prueba dev: ejecuta cert-watch contra endpoint TLS local y valida el flujo completo (insight → iniciativa → aprobaciones).</td>
+                <td>Herramienta dev; se ejecuta localmente en entorno de testing.</td>
+                <td>Manipula tablas: <code>Client, Site, Domain, Event, Insight, Initiative, AuditEvent</code> (test fixtures).</td>
+              </tr>
+
+              <tr>
+                <td>scripts/audit.mjs</td>
+                <td>Auditor UI automatizado (playwright) que recorre rutas, captura defectos y screenshots.</td>
+                <td>Dev / QA manual (npm run audit). Env: credenciales de login.</td>
+                <td>No modifica el modelo productivo; genera artefactos en archivos (screenshots, JSON).</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <p class="small muted">Observación: scripts que manipulan backups y restores son de alto impacto — ejecutar solo con intención y credenciales correctas.</p>
+        </section>
+
+        <!-- SECTION: Integrations -->
+        <section id="integrations" aria-labelledby="integrations-title">
+          <h2 id="integrations-title">Integraciones Externas</h2>
+
+          <article>
+            <h3>Hostinger (VPS API)</h3>
+            <p class="muted">Cliente implementado en <code>src/lib/hostinger.ts</code>. Accede a varios endpoints del API de Hostinger y aplica caching y fail-soft.</p>
+
+            <table>
+              <thead><tr><th>Recurso</th><th>Endpoint (Hostinger)</th><th>Uso en Korrith</th><th>Comportamiento si falta</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td>Lista de VMs</td>
+                  <td><code>GET /api/vps/v1/virtual-machines</code></td>
+                  <td>Resuelve VM del estate, plan, IPs públicas.</td>
+                  <td>Si falta token → retorna <em>null</em> y la UI muestra placeholders. (fail-soft)</td>
+                </tr>
+                <tr>
+                  <td>Métricas</td>
+                  <td><code>GET /api/vps/v1/virtual-machines/{id}/metrics</code></td>
+                  <td>CPU, RAM, Disco, uptime para gauges en la UI.</td>
+                  <td>Si no disponible, app usa <code>METRICS_AGENT_URL</code> o fallback contenedor (placeholder).</td>
+                </tr>
+                <tr>
+                  <td>Backups</td>
+                  <td><code>GET /api/vps/v1/virtual-machines/{id}/backups</code></td>
+                  <td>Cuenta de backups, último timestamp y cadencia aproximada.</td>
+                  <td>Si no existe o falla: placeholder en UI; feature sigue mostrando estado honesto.</td>
+                </tr>
+                <tr>
+                  <td>Snapshots</td>
+                  <td><code>GET /api/vps/v1/virtual-machines/{id}/snapshot</code></td>
+                  <td>Detecta existencia/edad de snapshot.</td>
+                  <td>404 => no snapshot; se muestra honestamente como ausente.</td>
+                </tr>
+                <tr>
+                  <td>Firewall</td>
+                  <td><code>GET /api/vps/v1/firewall</code></td>
+                  <td>Detecta firewall activo, nombre y número de reglas.</td>
+                  <td>Si falla, muestra estado n/a en la UI; no se asume down sin evidencia.</td>
+                </tr>
+                <tr>
+                  <td>Data-centers</td>
+                  <td><code>GET /api/vps/v1/data-centers</code></td>
+                  <td>Resolve <code>dataCenterId</code> a región legible.</td>
+                  <td>Si falla, usa id numérico como fallback: <code>dc-{id}</code>.</td>
+                </tr>
+                <tr>
+                  <td>Monarx (malware)</td>
+                  <td><code>GET /api/vps/v1/virtual-machines/{id}/monarx</code></td>
+                  <td>Lee resumen de scan Monarx (scannedFiles, threats, timestamps) y lo expone en UI.</td>
+                  <td>La lectura está cacheada; si el endpoint no expone historial completo la UI lo marca como "activo" pero history no disponible. Falla-soft.</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <p class="small muted">Implementación clave: <code>getHostingerData()</code> (caching 60s), <code>getRawMonarx()</code> con cache multi-minutos. <strong>HOSTINGER_API_TOKEN</strong> controla comportamiento: sin token → placeholders.</p>
+          </article>
+
+          <article>
+            <h3>Monarx</h3>
+            <p class="muted">Monarx se lee a través de la API de Hostinger (endpoint específico). Korrith no integra una API Monarx propia; depende del wrapper de Hostinger.</p>
+            <p class="small muted">Notas: la API de Monarx observada devuelve a veces un "just-started" scan (sin historial); <code>hostinger.ts</code> tolera eso y no inventa datos.</p>
+          </article>
+
+          <article>
+            <h3>Anthropic (Argus)</h3>
+            <p class="muted">Argus usa el SDK oficial de Anthropic en <code>src/lib/argus.ts</code>:</p>
+
+            <ul class="small muted">
+              <li>Cliente: <code>new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })</code></li>
+              <li>Modelo por defecto: <code>ARGUS_MODEL || "claude-opus-4-8"</code></li>
+              <li>Output en formato JSON schema validado por <code>INSIGHTS_SCHEMA</code>.</li>
+            </ul>
+
+            <p class="muted">Comportamiento cuando falta <code>ANTHROPIC_API_KEY</code>:</p>
+            <ul class="small muted">
+              <li>Argus hace <strong>fail-soft</strong>: en lugar de llamar al modelo ejecuta agentes deterministas (p. ej. <code>certWatchAgent</code>) y persiste resultados reales. No se arroja excepción ni se pierde la sweep.</li>
+            </ul>
+          </article>
+
+          <article>
+            <h3>n8n, Coolify y Tailscale</h3>
+            <p class="muted">
+              - n8n: usado como motor de automatización; integra vía <code>SERVICE_API_TOKEN</code> y webhooks (NOTIFY_WEBHOOK).<br>
+              - Coolify: deployment/admin; la app se despliega por Coolify (Dockerfile incluido).<br>
+              - Tailscale: usado para transportar el agente de métricas en VPS (métricas host) y para limitar acceso al agente.
+            </p>
+          </article>
+        </section>
+
+        <!-- SECTION: Env vars -->
+        <section id="env" aria-labelledby="env-title">
+          <h2 id="env-title">Diccionario de Variables de Entorno</h2>
+
+          <p class="muted">Extraído de <code>.env.example</code> y de comentarios en código. Para cada variable: propósito y comportamiento si falta (impacto).</p>
+
+          <!-- Tabla de variables (resumida, pero cubre elementos relevantes detectados) -->
+          <table>
+            <thead><tr><th>Variable</th><th>Descripción / Uso</th><th>Impacto si falta</th></tr></thead>
+            <tbody>
+              <tr><td>DATABASE_URL</td><td>Cadena de conexión Postgres usada por Prisma.</td><td>Requerida: sin ella la app y scripts de BD fallan; scripts críticos (backup, retention) abortan.</td></tr>
+
+              <tr><td>AUTH_SECRET</td><td>Secreto para NextAuth; firma sesiones.</td><td>Si falta, NextAuth no funcionará (sesiones rotas).</td></tr>
+
+              <tr><td>AUTH_URL</td><td>URL pública canonical para NextAuth callbacks.</td><td>Sesiones/callbacks incorrectos si está mal o ausente.</td></tr>
+
+              <tr><td>ANTHROPIC_API_KEY</td><td>Clave del modelo usada por Argus (razonamiento).</td><td>Si falta: Argus hace <em>fallback</em> a agentes deterministas (fail-soft). No genera insights razonados.</td></tr>
+
+              <tr><td>ARGUS_MODEL</td><td>ID de modelo Anthropic (ej. claude-opus-4-8).</td><td>Opcional; se usa si está presente.</td></tr>
+
+              <tr><td>SERVICE_API_TOKEN</td><td>Token compartido presentando por n8n/worker/agent-tick para rutas de servicio.</td><td>Obligatorio para worker & tick; sin él worker no puede llamar al app (fallará). Rutas protegidas devolverán 401.</td></tr>
+
+              <tr><td>KORRITH_CRON_SECRET</td><td>Secreto para autorizar <code>/api/cron/sweep</code> (backups/cron).</td><td>Sin él la ruta cron está cerrada y rechaza llamadas.</td></tr>
+
+              <tr><td>HOSTINGER_API_TOKEN</td><td>Token para la API de Hostinger; usado por <code>src/lib/hostinger.ts</code>.</td><td>Si falta: la app muestra placeholders para Hostinger (fail-soft). METRICS_AGENT_URL puede suplir parcialmente métricas host.</td></tr>
+
+              <tr><td>HOSTINGER_API_BASE</td><td>Override del base URL de Hostinger API.</td><td>Opcional; usado para testing o entornos alternos.</td></tr>
+
+              <tr><td>METRICS_AGENT_URL / METRICS_AGENT_TOKEN</td><td>Endpoint interno del agente de métricas en VPS (lectura via Tailscale).</td><td>Si se configura, la app consulta métricas reales; si no, la app usa Hostinger o fallback container labels.</td></tr>
+
+              <tr><td>PLATFORM_REGION</td><td>Region mostrada en UI si Hostinger no puede resolverla.</td><td>Placeholder utilizado en UI.</td></tr>
+
+              <tr><td>REDIS_URL</td><td>URL Redis para BullMQ worker y cola.</td><td>Necesario para <code>scripts/worker.mjs</code>. Si falta, el worker aborta.</td></tr>
+
+              <tr><td>APP_URL</td><td>URL donde el worker/tick contactan la app.</td><td>Default <code>http://localhost:3000</code>. Si incorrecta, worker no puede despachar agentes.</td></tr>
+
+              <tr><td>S3_* (S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY, S3_SECRET_KEY...)</td><td>Configuración de destino S3 para backups.</td><td>Si no se setea, los backups se mantienen localmente; restore/restore-test puede fallar si se esperan dumps off-site.</td></tr>
+
+              <tr><td>B2_* (B2_KEY_ID, B2_APP_KEY, B2_BUCKET, BACKUP_PREFIX)</td><td>Backblaze B2 preferido para backups off-site (scripts/backup.mjs y backup-verify).</td><td>Si no configurado, script intentará S3 fallback o quedará local-only.</td></tr>
+
+              <tr><td>TRIVY_IMAGE_REF</td><td>Referencia de imagen para Trivy (SCA / os-patch).</td><td>Si faltante, algunas comprobaciones estate-only no pueden escanear la imagen; se marca como unavailable/honest.</td></tr>
+
+              <tr><td>TAILSCALE_API_KEY / TAILSCALE_TAILNET</td><td>Usados para health-checks de Tailnet si se requiere.</td><td>Si faltan, el chequeo tailscale aparece como n/a (no verificado).</td></tr>
+
+              <tr><td>N8N_URL / N8N_HEALTH_URL</td><td>URLs para comprobar salud de n8n (y para integraciones via webhook).</td><td>Sin URL, el chequeo renderiza n/a; alert webhooks pueden usarse como fallback.</td></tr>
+
+              <tr><td>COOLIFY_URL / COOLIFY_API_TOKEN / COOLIFY_HEALTH_URL</td><td>Endpoints para comprobar Coolify y acceder a panel de infra.</td><td>Si no set, estado en panel es n/a (no verificado).</td></tr>
+
+              <tr><td>NOTIFY_WEBHOOK / SLACK_WEBHOOK</td><td>Destinos para dispatch de alertas (webhook/slack).</td><td>Si no configurados, alertas se registran internamente y se marcan dispatch "none".</td></tr>
+            </tbody>
+          </table>
+
+          <p class="small muted">Consejo: use <code>.env.example</code> como plantilla y configure las variables críticas: <code>DATABASE_URL</code>, <code>SERVICE_API_TOKEN</code>, <code>REDIS_URL</code>, <code>HOSTINGER_API_TOKEN</code> y opcionalmente <code>ANTHROPIC_API_KEY</code> si desea razonamiento.</p>
+        </section>
+
+        <!-- SECTION: Prisma models -->
+        <section id="prisma" aria-labelledby="prisma-title">
+          <h2 id="prisma-title">Modelos DB relevantes (Prisma)</h2>
+
+          <p class="muted">Modelos que aparecen con mayor relevancia para agentes, scripts y API:</p>
+
+          <table>
+            <thead><tr><th>Modelo</th><th>Descripción (campo clave)</th></tr></thead>
+            <tbody>
+              <tr><td>Org</td><td>Entidad tenant principal; relación con casi todo (orgId).</td></tr>
+              <tr><td>Client, Site, Domain</td><td>Sistema de registro (clientes, sitios, dominios). Domain contiene estado de verificación (verificationStatus).</td></tr>
+              <tr><td>Event, EventSummary</td><td>Capa unificada de eventos; retention job mueve Event → EventSummary.</td></tr>
+              <tr><td>Insight</td><td>Hallazgos generados por agentes / Argus; ciclo de vida (open/acknowledged/resolved).</td></tr>
+              <tr><td>Initiative</td><td>Aprobaciones / acciones planificadas derivadas de insights.</td></tr>
+              <tr><td>SweepRun</td><td>Registro persistente de ejecuciones de sweeps — usado para historia y tendencias.</td></tr>
+              <tr><td>BackupRun</td><td>Historial de backups/restore-test (no tenant-scoped).</td></tr>
+              <tr><td>AuditEvent</td><td>Log inmutable de acciones (agent.ran, insight.created, initiative.approved, ...)</td></tr>
+            </tbody>
+          </table>
+
+          <p class="small muted">Nota: ver <code>prisma/schema.prisma</code> para la definición completa y los índices.</p>
+        </section>
+
+        <!-- SECTION: Examples -->
+        <section id="examples" aria-labelledby="examples-title">
+          <h2 id="examples-title">Ejemplos & Snippets</h2>
+
+          <article class="code-block">
+            <h3 class="small">Ejemplo: disparar Argus (service token)</h3>
+            <pre><code>curl -X POST https://app.korrith.com/api/argus/run \
+  -H "Authorization: Bearer $SERVICE_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"orgId":"org-abc-123"}'
+</code></pre>
+            <p class="small muted">Respuesta esperada: JSON { created: N, insights: [...] } o error 401/500.</p>
+          </article>
+
+          <article class="code-block">
+            <h3 class="small">Ejemplo: /api/agents/run (manual sesión)</h3>
+            <pre><code>POST /api/agents/run
+Content-Type: application/json
+Body: { "agent": "cert-watch" }
+
+Respuesta: { ok: true, result: { summary: "..." } } o 401/404/500.</code></pre>
+          </article>
+
+          <article class="code-block">
+            <h3 class="small">Snippet: fallback de Argus cuando falta Anthropic</h3>
+            <pre><code>// En src/lib/argus.ts
+const apiKey = process.env.ANTHROPIC_API_KEY;
+if (!apiKey) {
+  // Fail-soft: ejecuta agentes deterministas (p.ej. certWatchAgent)
+  // Persiste VersionLogEntry indicando que Argus corrió agentes.
+}</code></pre>
+          </article>
+        </section>
+
+        <!-- SECTION: Notes -->
+        <section id="notes" aria-labelledby="notes-title">
+          <h2 id="notes-title">Notas de diseño y recomendaciones</h2>
+
+          <ul class="small muted">
+            <li><strong>Fail-soft consistent:</strong> el código prioriza no fallar hard. Cuando una integración externa falta responde con datos honestos (n/a / placeholder) en lugar de 500 globales.</li>
+            <li><strong>Seguridad:</strong> usar <code>SERVICE_API_TOKEN</code> y <code>KORRITH_CRON_SECRET</code> para proteger rutas no expuestas al público. Nunca exponer métricas agent públicamente; preferir Tailscale.</li>
+            <li><strong>Argus:</strong> si se requiere alta fidelidad en razonamiento, provisionar <code>ANTHROPIC_API_KEY</code> y ajustar <code>ARGUS_MODEL</code>. Si no, Argus seguirá generando hallazgos deterministas.</li>
+            <li><strong>Backups:</strong> scripts/backup.mjs y restore-test.mjs deben correr en un entorno con credenciales B2/S3 seguras; los registros persisten en <code>BackupRun</code>.</li>
+            <li><strong>Observabilidad:</strong> los workers usan Redis — monitorizar <code>REDIS_URL</code> y que <code>SERVICE_API_TOKEN</code> sea seguro y rotado con procedimiento.</li>
+          </ul>
+        </section>
+
+      </main>
+    </div>
+
+    <!-- Comentario final: footer conciso con instrucciones para guardar -->
+    <footer style="padding:12px 22px; font-size:0.9rem; color:var(--muted);">
+      <!-- Explicación: este bloque ayuda a quien guarde el archivo -->
+      <!-- Guardar como index.html y abrir en navegador. -->
+      Documento generado a partir del análisis del repositorio. ¿Deseas que exporte también un PDF o que haga un commit con este archivo en el repositorio?
+    </footer>
+  </body>
+</html>
