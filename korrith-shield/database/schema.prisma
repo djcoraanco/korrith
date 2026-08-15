@@ -1,0 +1,310 @@
+// Korrith Shield - Database Schema
+// Multi-tenant security platform for web and WordPress protection
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== ENUMS ====================
+
+enum OrgType {
+  operator
+  client
+}
+
+enum UserRole {
+  owner
+  admin
+  member
+}
+
+enum SiteType {
+  wordpress
+  php
+  static
+  other
+}
+
+enum SiteStatus {
+  active
+  inactive
+  archived
+  compromised
+}
+
+enum EventType {
+  scan_completed
+  vulnerability_found
+  malware_detected
+  ssl_expiring
+  ssl_expired
+  header_issue
+  backup_verified
+  threat_blocked
+  config_change
+  login_attempt
+  file_modified
+}
+
+enum Severity {
+  info
+  low
+  medium
+  high
+  critical
+}
+
+enum InsightState {
+  open
+  acknowledged
+  resolved
+  accepted
+}
+
+enum InitiativeStatus {
+  pending
+  approved
+  executing
+  done
+  dismissed
+}
+
+enum ActorType {
+  user
+  argus
+  automation
+  system
+}
+
+enum AgentKind {
+  builtin
+  custom
+}
+
+enum ScanStatus {
+  pending
+  running
+  completed
+  failed
+}
+
+// ==================== MODELS ====================
+
+model Org {
+  id        String   @id @default(cuid())
+  name      String
+  type      OrgType  @default(operator)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users       User[]
+  sites       Site[]
+  events      Event[]
+  insights    Insight[]
+  initiatives Initiative[]
+  auditLogs   AuditLog[]
+  agents      AgentConfig[]
+  scans       ScanRun[]
+
+  @@index([type])
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String?
+  role         UserRole @default(member)
+  orgId        String
+  org          Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  lastLoginAt  DateTime?
+
+  @@index([orgId])
+  @@index([email])
+}
+
+model Site {
+  id            String     @id @default(cuid())
+  url           String     @unique
+  name          String
+  type          SiteType   @default(wordpress)
+  status        SiteStatus @default(active)
+  orgId         String
+  org           Org        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  wordpressVersion String?
+  themeName     String?
+  plugins       Json       @default("[]")
+  lastScanAt    DateTime?
+  nextScanAt    DateTime?
+  sslExpiryDate DateTime?
+  sslGrade      String?    // A, B, C, D, F
+  securityScore Int        @default(0) // 0-100
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  events        Event[]
+  scans         ScanRun[]
+  insights      Insight[]
+
+  @@index([orgId])
+  @@index([status])
+  @@index([url])
+}
+
+model Event {
+  id          String    @id @default(cuid())
+  orgId       String
+  org         Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  siteId      String?
+  site        Site?     @relation(fields: [siteId], references: [id], onDelete: SetNull)
+  type        EventType
+  severity    Severity  @default(info)
+  title       String
+  description String?
+  metadata    Json      @default("{}")
+  source      String    // agent name or "manual"
+  createdAt   DateTime  @default(now())
+
+  @@index([orgId, createdAt])
+  @@index([orgId, type])
+  @@index([siteId, createdAt])
+  @@index([severity, createdAt])
+}
+
+model Insight {
+  id             String        @id @default(cuid())
+  orgId          String
+  org            Org           @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  siteId         String?
+  site           Site?         @relation(fields: [siteId], references: [id], onDelete: SetNull)
+  title          String
+  description    String
+  severity       Severity      @default(medium)
+  status         InsightState  @default(open)
+  sourceAgent    String
+  recommendation String?
+  eventId        String?
+  event          Event?        @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  createdAt      DateTime      @default(now())
+  resolvedAt     DateTime?
+  resolvedBy     String?
+
+  initiatives    Initiative[]
+
+  @@index([orgId, status])
+  @@index([orgId, severity])
+  @@index([siteId, status])
+  @@index([createdAt])
+}
+
+model Initiative {
+  id             String           @id @default(cuid())
+  orgId          String
+  org            Org              @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  insightId      String?
+  insight        Insight?         @relation(fields: [insightId], references: [id], onDelete: SetNull)
+  title          String
+  description    String
+  proposedAction String
+  status         InitiativeStatus @default(pending)
+  approvedBy     String?
+  approvedAt     DateTime?
+  executedBy     String?
+  executedAt     DateTime?
+  result         String?
+  createdAt      DateTime         @default(now())
+
+  @@index([orgId, status])
+  @@index([insightId])
+}
+
+model AuditLog {
+  id         String    @id @default(cuid())
+  orgId      String
+  org        Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  actorType  ActorType @default(user)
+  actorId    String?
+  actorName  String?
+  action     String
+  entityType String
+  entityId   String?
+  before     Json?
+  after      Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime  @default(now())
+
+  @@index([orgId, createdAt])
+  @@index([actorType, actorId])
+  @@index([entityType, entityId])
+}
+
+model AgentConfig {
+  id             String    @id @default(cuid())
+  orgId          String
+  org            Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  agentId        String
+  name           String
+  enabled        Boolean   @default(true)
+  cadenceMinutes Int       @default(60)
+  config         Json      @default("{}")
+  lastRunAt      DateTime?
+  nextRunAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([orgId, agentId])
+  @@index([orgId, enabled])
+}
+
+model ScanRun {
+  id          String     @id @default(cuid())
+  orgId       String
+  org         Org        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  siteId      String
+  site        Site       @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  agentId     String
+  status      ScanStatus @default(pending)
+  findings    Json       @default("[]")
+  summary     String?
+  durationMs  Int?
+  startedAt   DateTime   @default(now())
+  completedAt DateTime?
+
+  @@index([orgId, siteId, startedAt])
+  @@index([status])
+}
+
+model ApiKey {
+  id          String   @id @default(cuid())
+  orgId       String
+  org         Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  name        String
+  keyHash     String   @unique
+  prefix      String   // For display (e.g., "sk_test_...")
+  permissions Json     @default("[]")
+  expiresAt   DateTime?
+  lastUsedAt  DateTime?
+  createdAt   DateTime @default(now())
+
+  @@index([orgId])
+  @@index([prefix])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+}
